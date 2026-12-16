@@ -13,6 +13,7 @@
     config: ExamData.mergeConfig(null),
     submissions: [],
     autoRefreshTimer: null,
+    loadingCount: 0,
     selectedSubmissionId: null,
     keyActiveStudentId: null,
     keyDrag: null,
@@ -119,6 +120,10 @@
     detailModalBody: document.getElementById('detailModalBody'),
     closeDetailModalBtn: document.getElementById('closeDetailModalBtn'),
 
+    loadingOverlay: document.getElementById('loadingOverlay'),
+    loadingTitle: document.getElementById('loadingTitle'),
+    loadingDesc: document.getElementById('loadingDesc'),
+
     toast: document.getElementById('toast')
   };
 
@@ -130,6 +135,29 @@
     toastTimer = setTimeout(function () {
       els.toast.classList.add('hidden');
     }, 3400);
+  }
+
+  function showLoading(title, desc) {
+    state.loadingCount += 1;
+    if (!els.loadingOverlay) return;
+    if (els.loadingTitle) els.loadingTitle.textContent = title || '서버에 반영 중입니다...';
+    if (els.loadingDesc) els.loadingDesc.textContent = desc || '잠시만 기다려 주세요. 창을 닫지 마세요.';
+    els.loadingOverlay.classList.remove('hidden');
+  }
+
+  function hideLoading() {
+    state.loadingCount = Math.max(0, state.loadingCount - 1);
+    if (!els.loadingOverlay || state.loadingCount > 0) return;
+    els.loadingOverlay.classList.add('hidden');
+  }
+
+  async function withLoading(title, desc, fn) {
+    showLoading(title, desc);
+    try {
+      return await fn();
+    } finally {
+      hideLoading();
+    }
   }
 
   function escapeHtml(str) {
@@ -200,7 +228,7 @@
     els.modeBadge.className = 'badge badge-neutral';
   }
 
-  async function refreshFromServer() {
+  async function refreshFromServer(options) {
     if (state.isDemo) {
       state.submissions = state.submissions.map(function (s) {
         var g = ExamData.gradeSubmission(s.answers, state.config, s.blank_overrides);
@@ -219,10 +247,23 @@
       return;
     }
 
-    var data = await ApiClient.getTeacherData(state.pin);
-    state.config = ExamData.mergeConfig(data.config);
-    state.submissions = Array.isArray(data.submissions) ? data.submissions : [];
-    renderAll();
+    async function fetchAndRender() {
+      var data = await ApiClient.getTeacherData(state.pin);
+      state.config = ExamData.mergeConfig(data.config);
+      state.submissions = Array.isArray(data.submissions) ? data.submissions : [];
+      renderAll();
+    }
+
+    if (options && options.silent) {
+      await fetchAndRender();
+      return;
+    }
+
+    await withLoading(
+      '최신 제출 기록 불러오는 중...',
+      '서버에서 학생 답안과 채점 결과를 가져오고 있습니다.',
+      fetchAndRender
+    );
   }
 
   async function handleLogin() {
@@ -240,16 +281,22 @@
     els.loginBtn.disabled = true;
     els.loginBtn.textContent = '연결 확인 중...';
     try {
-      ApiClient.setGasUrl(gasUrl);
-      await ApiClient.verifyPin(pin);
-      state.pin = pin;
-      try {
-        sessionStorage.setItem(SESSION_PIN_KEY, pin);
-      } catch (_) {}
-      var data = await ApiClient.getTeacherData(pin);
-      state.config = ExamData.mergeConfig(data.config);
-      state.submissions = Array.isArray(data.submissions) ? data.submissions : [];
-      enterDashboard(false);
+      await withLoading(
+        '교사용 대시보드 연결 중...',
+        'PIN 확인 후 시험 설정과 제출 기록을 불러오고 있습니다.',
+        async function () {
+          ApiClient.setGasUrl(gasUrl);
+          await ApiClient.verifyPin(pin);
+          state.pin = pin;
+          try {
+            sessionStorage.setItem(SESSION_PIN_KEY, pin);
+          } catch (_) {}
+          var data = await ApiClient.getTeacherData(pin);
+          state.config = ExamData.mergeConfig(data.config);
+          state.submissions = Array.isArray(data.submissions) ? data.submissions : [];
+          enterDashboard(false);
+        }
+      );
       showToast('로그인되었습니다.', 'success');
     } catch (err) {
       showToast(err.message || '로그인에 실패했습니다.', 'error');
@@ -1133,20 +1180,28 @@
     }
 
     try {
-      var res = await ApiClient.saveConfig(state.pin, nextCfg, Boolean(andRegrade));
-      if (res && res.submissions) {
-        state.submissions = res.submissions;
-      } else if (andRegrade) {
-        var rgRes = await ApiClient.regradeAll(state.pin);
-        state.submissions = rgRes.submissions || [];
-      }
+      await withLoading(
+        andRegrade ? '정답 저장 및 전체 재채점 중...' : '설정을 서버에 반영 중입니다...',
+        andRegrade
+          ? '서버에 정답 기준을 저장하고 기존 제출 답안을 모두 다시 채점하고 있습니다.'
+          : '잠시만 기다려 주세요. 저장이 완료되면 자동으로 닫힙니다.',
+        async function () {
+          var res = await ApiClient.saveConfig(state.pin, nextCfg, Boolean(andRegrade));
+          if (res && res.submissions) {
+            state.submissions = res.submissions;
+          } else if (andRegrade) {
+            var rgRes = await ApiClient.regradeAll(state.pin);
+            state.submissions = rgRes.submissions || [];
+          }
+          renderAll();
+        }
+      );
       showToast(
         andRegrade
           ? '정답 설정을 저장하고 전체 답안을 자동 채점했습니다.'
           : '설정을 저장했습니다.',
         'success'
       );
-      renderAll();
     } catch (err) {
       showToast(err.message || '설정 저장에 실패했습니다.', 'error');
     }
@@ -1489,13 +1544,19 @@
     }
 
     try {
-      var res = await ApiClient.saveBlankDecision(state.pin, subId, blankKey, decision);
-      var idx = state.submissions.findIndex(function (x) { return String(x.submission_id) === String(subId); });
-      if (idx !== -1 && res.submission) {
-        state.submissions[idx] = res.submission;
-      }
-      renderResultsTab();
-      if (reopenModal) openStudentDetailModal(subId);
+      await withLoading(
+        '오타 판정 반영 중...',
+        '정답 인정 여부와 재채점 결과를 서버에 저장하고 있습니다.',
+        async function () {
+          var res = await ApiClient.saveBlankDecision(state.pin, subId, blankKey, decision);
+          var idx = state.submissions.findIndex(function (x) { return String(x.submission_id) === String(subId); });
+          if (idx !== -1 && res.submission) {
+            state.submissions[idx] = res.submission;
+          }
+          renderResultsTab();
+          if (reopenModal) openStudentDetailModal(subId);
+        }
+      );
       showToast(decision === 'accept' ? '정답 인정 및 재채점을 저장했습니다.' : '판정을 저장했습니다.', 'success');
     } catch (err) {
       showToast(err.message || '판정 저장에 실패했습니다.', 'error');
@@ -1643,13 +1704,19 @@
       }
 
       try {
-        var res = await ApiClient.updateOverride(state.pin, subId, ovVal, note);
-        var idx = state.submissions.findIndex(function (x) { return String(x.submission_id) === String(subId); });
-        if (idx !== -1 && res.submission) {
-          state.submissions[idx] = res.submission;
-        }
-        els.detailModal.classList.add('hidden');
-        renderResultsTab();
+        await withLoading(
+          '점수 및 메모 반영 중...',
+          '수정된 점수와 교사 메모를 서버에 저장하고 있습니다.',
+          async function () {
+            var res = await ApiClient.updateOverride(state.pin, subId, ovVal, note);
+            var idx = state.submissions.findIndex(function (x) { return String(x.submission_id) === String(subId); });
+            if (idx !== -1 && res.submission) {
+              state.submissions[idx] = res.submission;
+            }
+            els.detailModal.classList.add('hidden');
+            renderResultsTab();
+          }
+        );
         showToast('점수 및 메모를 저장했습니다.', 'success');
       } catch (err) {
         showToast(err.message || '저장에 실패했습니다.', 'error');
@@ -1666,10 +1733,16 @@
         return;
       }
       try {
-        await ApiClient.deleteSubmission(state.pin, subId);
-        state.submissions = state.submissions.filter(function (x) { return String(x.submission_id) !== String(subId); });
-        els.detailModal.classList.add('hidden');
-        renderResultsTab();
+        await withLoading(
+          '제출 기록 삭제 중...',
+          '선택한 학생의 제출 기록을 서버에서 삭제하고 있습니다.',
+          async function () {
+            await ApiClient.deleteSubmission(state.pin, subId);
+            state.submissions = state.submissions.filter(function (x) { return String(x.submission_id) !== String(subId); });
+            els.detailModal.classList.add('hidden');
+            renderResultsTab();
+          }
+        );
         showToast('제출 기록을 삭제했습니다.', 'success');
       } catch (err) {
         showToast(err.message || '삭제에 실패했습니다.', 'error');
@@ -1826,7 +1899,7 @@
     els.autoRefreshCheck.addEventListener('change', function () {
       if (els.autoRefreshCheck.checked) {
         state.autoRefreshTimer = setInterval(function () {
-          refreshFromServer().catch(function () {});
+          refreshFromServer({ silent: true }).catch(function () {});
         }, 15000);
         showToast('15초 자동 새로고침을 켰습니다.', 'success');
       } else {
@@ -1872,7 +1945,11 @@
       }
       els.gasTestResult.textContent = '연결 테스트 중...';
       try {
-        var res = await ApiClient.healthCheck(url);
+        var res = await withLoading(
+          '서버 연결 테스트 중...',
+          'Google Apps Script 웹앱 응답을 확인하고 있습니다.',
+          function () { return ApiClient.healthCheck(url); }
+        );
         els.gasTestResult.textContent = '연결 성공! (' + (res.timestamp || 'OK') + ')';
         showToast('Apps Script 연결을 확인했습니다.', 'success');
         renderQrGrid();
@@ -1893,7 +1970,11 @@
         return;
       }
       try {
-        await ApiClient.changePin(state.pin, nextPin);
+        await withLoading(
+          '교사용 PIN 변경 중...',
+          '새 PIN 번호를 서버에 반영하고 있습니다.',
+          function () { return ApiClient.changePin(state.pin, nextPin); }
+        );
         state.pin = nextPin;
         try { sessionStorage.setItem(SESSION_PIN_KEY, nextPin); } catch (_) {}
         els.newPinInput.value = '';
@@ -1916,10 +1997,16 @@
       if (savedPin && savedUrl) {
         els.loginPin.value = savedPin;
         state.pin = savedPin;
-        var data = await ApiClient.getTeacherData(savedPin);
-        state.config = ExamData.mergeConfig(data.config);
-        state.submissions = Array.isArray(data.submissions) ? data.submissions : [];
-        enterDashboard(false);
+        await withLoading(
+          '세션 복원 중...',
+          '저장된 로그인 정보로 대시보드를 불러오고 있습니다.',
+          async function () {
+            var data = await ApiClient.getTeacherData(savedPin);
+            state.config = ExamData.mergeConfig(data.config);
+            state.submissions = Array.isArray(data.submissions) ? data.submissions : [];
+            enterDashboard(false);
+          }
+        );
       }
     } catch (_) {
       // stay on login screen

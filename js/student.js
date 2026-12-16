@@ -895,8 +895,17 @@
       els.submitStatusBox.textContent = '';
       return;
     }
-    els.submitStatusBox.className = 'banner ' + (kind === 'error' ? 'banner-danger' : (kind === 'warning' ? 'banner-warning' : 'banner-info'));
-    els.submitStatusBox.textContent = message;
+    if (kind === 'error') {
+      els.submitStatusBox.className = 'banner banner-danger';
+      els.submitStatusBox.textContent = message;
+      return;
+    }
+    els.submitStatusBox.className = 'banner ' + (kind === 'warning' ? 'banner-warning' : 'banner-info');
+    els.submitStatusBox.innerHTML =
+      '<span class="loading-inline-row">' +
+        '<span class="spinner-inline" aria-hidden="true"></span>' +
+        '<span>' + escapeHtml(message) + '</span>' +
+      '</span>';
   }
 
   async function submitAssessment() {
