@@ -22,6 +22,10 @@
       <span><strong>연동 안내</strong> — 아직 교사용 웹앱 주소(API)가 연결되지 않았습니다. 교사용 페이지에서 발급한 QR 코드로 접속하세요.</span>
     </div>
 
+    <div id="noClassBanner" class="banner banner-warning hidden">
+      <span><strong>반 정보 없음</strong> — 선생님이 안내한 반별 QR 코드(또는 링크)로 다시 접속해 주세요.</span>
+    </div>
+
     <!-- Main Assessment Content -->
     <main id="examMain">
       <!-- Worksheet Header (HWP Fidelity) -->
@@ -64,23 +68,20 @@
         <div class="identity-top">
           <h2 id="identityHeading" class="identity-title">
             학생 정보 선택
-            <span id="qrClassBadge" class="badge badge-success hidden">QR 반 자동 선택됨</span>
+            <span id="qrClassBadge" class="badge badge-success hidden">QR 학년·반 고정됨</span>
           </h2>
-          <span id="identityPreviewText" class="badge badge-neutral">학년·반·번호를 선택하세요</span>
+          <span id="identityPreviewText" class="badge badge-neutral">번호를 선택하세요</span>
         </div>
 
         <div class="identity-grid">
           <div class="select-group">
             <label for="gradeSelect">학년</label>
-            <select id="gradeSelect" class="form-select"></select>
+            <select id="gradeSelect" class="form-select" disabled aria-disabled="true"></select>
           </div>
 
           <div class="select-group">
-            <label for="classSelect">
-              <span>반</span>
-              <button type="button" id="unlockClassBtn" class="unlock-link hidden">반 변경</button>
-            </label>
-            <select id="classSelect" class="form-select"></select>
+            <label for="classSelect">반</label>
+            <select id="classSelect" class="form-select" disabled aria-disabled="true"></select>
           </div>
 
           <div class="select-group">

@@ -7,15 +7,18 @@
 
   var params = new URLSearchParams(window.location.search);
   var isPreviewMode = params.get('preview') === '1';
+  var rawUrlGrade = Number(params.get('grade'));
+  var urlGrade = Number.isInteger(rawUrlGrade) && rawUrlGrade >= 1 && rawUrlGrade <= 6 ? rawUrlGrade : 0;
+  var rawUrlClass = Number(params.get('class'));
+  var urlClass = Number.isInteger(rawUrlClass) && rawUrlClass >= 1 ? rawUrlClass : 0;
 
   var state = {
     config: ExamData.mergeConfig({
-      defaultGrade: Number(params.get('grade')) || AppConfig.DEFAULT_GRADE || 6,
+      defaultGrade: urlGrade || AppConfig.DEFAULT_GRADE || 6,
       maxStudentNum: Number(params.get('maxNum')) || AppConfig.DEFAULT_MAX_STUDENT_NUM || 30
     }),
-    grade: Number(params.get('grade')) || AppConfig.DEFAULT_GRADE || 6,
-    classNum: params.get('class') ? Number(params.get('class')) : 0,
-    classLocked: Boolean(params.get('class')),
+    grade: urlGrade || AppConfig.DEFAULT_GRADE || 6,
+    classNum: urlClass,
     studentNum: 0,
     activeStudentId: null,
     drag: null,
@@ -36,6 +39,7 @@
     previewBanner: document.getElementById('previewBanner'),
     closedBanner: document.getElementById('closedBanner'),
     noApiBanner: document.getElementById('noApiBanner'),
+    noClassBanner: document.getElementById('noClassBanner'),
     resetPreviewBtn: document.getElementById('resetPreviewBtn'),
     examMain: document.getElementById('examMain'),
     stickyFooter: document.getElementById('stickyFooter'),
@@ -49,7 +53,6 @@
     gradeSelect: document.getElementById('gradeSelect'),
     classSelect: document.getElementById('classSelect'),
     studentNumSelect: document.getElementById('studentNumSelect'),
-    unlockClassBtn: document.getElementById('unlockClassBtn'),
     qrClassBadge: document.getElementById('qrClassBadge'),
     identityPreviewText: document.getElementById('identityPreviewText'),
 
@@ -111,32 +114,24 @@
   // Identity Dropdowns
   // =========================================================
   function populateIdentityDropdowns() {
-    // Grade 1~6
-    var gradeHtml = '';
-    for (var g = 1; g <= 6; g += 1) {
-      gradeHtml += '<option value="' + g + '">' + g + '학년</option>';
-    }
-    els.gradeSelect.innerHTML = gradeHtml;
+    // Fixed Grade (locked for students)
+    els.gradeSelect.innerHTML = '<option value="' + state.grade + '">' + state.grade + '학년</option>';
     els.gradeSelect.value = String(state.grade);
+    els.gradeSelect.disabled = true;
 
-    // Class 1~15 (ensure configured classes + URL class)
-    var maxClass = 15;
-    if (state.classNum > maxClass) maxClass = state.classNum;
-    var classHtml = '<option value="">반 선택</option>';
-    for (var c = 1; c <= maxClass; c += 1) {
-      classHtml += '<option value="' + c + '">' + c + '반</option>';
-    }
-    els.classSelect.innerHTML = classHtml;
-    els.classSelect.value = state.classNum ? String(state.classNum) : '';
-
-    if (state.classLocked && state.classNum) {
+    // Fixed Class from QR URL (locked for students)
+    if (state.classNum > 0) {
+      els.classSelect.innerHTML = '<option value="' + state.classNum + '">' + state.classNum + '반</option>';
+      els.classSelect.value = String(state.classNum);
       els.classSelect.disabled = true;
       els.qrClassBadge.classList.remove('hidden');
-      els.unlockClassBtn.classList.remove('hidden');
+      if (els.noClassBanner) els.noClassBanner.classList.add('hidden');
     } else {
-      els.classSelect.disabled = false;
+      els.classSelect.innerHTML = '<option value="">QR로 접속 필요</option>';
+      els.classSelect.value = '';
+      els.classSelect.disabled = true;
       els.qrClassBadge.classList.add('hidden');
-      els.unlockClassBtn.classList.add('hidden');
+      if (els.noClassBanner) els.noClassBanner.classList.remove('hidden');
     }
 
     // Student Number 1..maxStudentNum
@@ -159,8 +154,11 @@
     if (state.grade && state.classNum && state.studentNum) {
       els.identityPreviewText.textContent = state.grade + '학년 ' + state.classNum + '반 ' + state.studentNum + '번';
       els.identityPreviewText.className = 'badge badge-primary';
+    } else if (state.grade && state.classNum) {
+      els.identityPreviewText.textContent = state.grade + '학년 ' + state.classNum + '반 · 번호를 선택하세요';
+      els.identityPreviewText.className = 'badge badge-neutral';
     } else {
-      els.identityPreviewText.textContent = '학년·반·번호를 모두 선택하세요';
+      els.identityPreviewText.textContent = '반별 QR 코드로 접속하세요';
       els.identityPreviewText.className = 'badge badge-neutral';
     }
   }
@@ -647,8 +645,13 @@
       showToast('현재 시험 응시가 마감되어 제출할 수 없습니다.', 'error');
       return;
     }
-    if (!state.grade || !state.classNum || !state.studentNum) {
-      showToast('상단에서 학년, 반, 번호를 모두 선택해주세요.', 'error');
+    if (!state.grade || !state.classNum) {
+      showToast('반 정보가 지정되지 않았습니다. 선생님이 안내한 반별 QR 코드로 다시 접속해주세요.', 'error');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (!state.studentNum) {
+      showToast('상단에서 본인의 번호를 선택해주세요.', 'error');
       els.studentNumSelect.focus();
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
@@ -858,27 +861,11 @@
     initMatchingInteractions();
     updateProgress();
 
-    // Identity events
-    els.gradeSelect.addEventListener('change', function () {
-      state.grade = Number(els.gradeSelect.value) || 6;
-      invalidatePendingSubmissionId();
-      updateIdentityPreview();
-    });
-    els.classSelect.addEventListener('change', function () {
-      state.classNum = Number(els.classSelect.value) || 0;
-      invalidatePendingSubmissionId();
-      updateIdentityPreview();
-    });
+    // Identity events (grade & class are locked; only student number is selectable)
     els.studentNumSelect.addEventListener('change', function () {
       state.studentNum = Number(els.studentNumSelect.value) || 0;
       invalidatePendingSubmissionId();
       updateIdentityPreview();
-    });
-    els.unlockClassBtn.addEventListener('click', function () {
-      state.classLocked = false;
-      els.classSelect.disabled = false;
-      els.unlockClassBtn.classList.add('hidden');
-      els.classSelect.focus();
     });
 
     // Submit & Modal events
@@ -910,7 +897,7 @@
       var res = await ApiClient.getPublicConfig();
       if (res && res.config) {
         state.config = ExamData.mergeConfig(res.config);
-        if (!params.get('grade') && state.config.defaultGrade) {
+        if (!urlGrade && state.config.defaultGrade) {
           state.grade = Number(state.config.defaultGrade);
         }
         populateIdentityDropdowns();

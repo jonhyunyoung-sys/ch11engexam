@@ -423,18 +423,7 @@ textarea {
 .form-select:disabled {
   background: #f1f5f9;
   color: #334155;
-  cursor: default;
-}
-
-.unlock-link {
-  background: none;
-  border: none;
-  padding: 0;
-  color: var(--primary);
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-  text-decoration: underline;
+  cursor: not-allowed;
 }
 
 /* Section Headers */
