@@ -1,0 +1,1171 @@
+(function () {
+  'use strict';
+
+  var ExamData = window.ExamData;
+  var ApiClient = window.ApiClient;
+  var SESSION_PIN_KEY = 'lesson11_teacher_pin';
+
+  var state = {
+    pin: '',
+    isDemo: false,
+    authenticated: false,
+    activeTab: 'qr',
+    config: ExamData.mergeConfig(null),
+    submissions: [],
+    autoRefreshTimer: null,
+    selectedSubmissionId: null
+  };
+
+  var els = {
+    modeBadge: document.getElementById('modeBadge'),
+    topRefreshBtn: document.getElementById('topRefreshBtn'),
+    logoutBtn: document.getElementById('logoutBtn'),
+    authSection: document.getElementById('authSection'),
+    dashboardSection: document.getElementById('dashboardSection'),
+    demoBanner: document.getElementById('demoBanner'),
+    exitDemoBtn: document.getElementById('exitDemoBtn'),
+
+    loginGasUrl: document.getElementById('loginGasUrl'),
+    loginPin: document.getElementById('loginPin'),
+    loginBtn: document.getElementById('loginBtn'),
+    enterDemoBtn: document.getElementById('enterDemoBtn'),
+
+    qrBaseUrl: document.getElementById('qrBaseUrl'),
+    cfgDefaultGrade: document.getElementById('cfgDefaultGrade'),
+    cfgMaxStudentNum: document.getElementById('cfgMaxStudentNum'),
+    classChipGrid: document.getElementById('classChipGrid'),
+    presetClassesBtn: document.getElementById('presetClassesBtn'),
+    cfgExamOpen: document.getElementById('cfgExamOpen'),
+    cfgShowScore: document.getElementById('cfgShowScore'),
+    cfgDuplicatePolicy: document.getElementById('cfgDuplicatePolicy'),
+    saveQrConfigBtn: document.getElementById('saveQrConfigBtn'),
+    printQrBtn: document.getElementById('printQrBtn'),
+    qrGrid: document.getElementById('qrGrid'),
+
+    totalPointsBadge: document.getElementById('totalPointsBadge'),
+    keyMatchingGrid: document.getElementById('keyMatchingGrid'),
+    keyDialogueEditor: document.getElementById('keyDialogueEditor'),
+    optPartial: document.getElementById('optPartial'),
+    optIgnoreCase: document.getElementById('optIgnoreCase'),
+    optIgnoreSpaces: document.getElementById('optIgnoreSpaces'),
+    optStripPunct: document.getElementById('optStripPunct'),
+    lvlHigh: document.getElementById('lvlHigh'),
+    lvlMid: document.getElementById('lvlMid'),
+    saveAnswerConfigBtn: document.getElementById('saveAnswerConfigBtn'),
+    saveAndRegradeBtn: document.getElementById('saveAndRegradeBtn'),
+
+    filterClassSelect: document.getElementById('filterClassSelect'),
+    sortSelect: document.getElementById('sortSelect'),
+    searchStudentInput: document.getElementById('searchStudentInput'),
+    autoRefreshCheck: document.getElementById('autoRefreshCheck'),
+    resultsRefreshBtn: document.getElementById('resultsRefreshBtn'),
+    quickExcelBtn: document.getElementById('quickExcelBtn'),
+    kpiGrid: document.getElementById('kpiGrid'),
+    missingCard: document.getElementById('missingCard'),
+    missingTitle: document.getElementById('missingTitle'),
+    missingCountBadge: document.getElementById('missingCountBadge'),
+    missingNumsWrap: document.getElementById('missingNumsWrap'),
+    questionChart: document.getElementById('questionChart'),
+    classChart: document.getElementById('classChart'),
+    weakestBadgeWrap: document.getElementById('weakestBadgeWrap'),
+    blankStatGrid: document.getElementById('blankStatGrid'),
+    tableCountBadge: document.getElementById('tableCountBadge'),
+    resultsTableBody: document.getElementById('resultsTableBody'),
+
+    excelScopeSelect: document.getElementById('excelScopeSelect'),
+    downloadExcelBtn: document.getElementById('downloadExcelBtn'),
+    downloadCsvBtn: document.getElementById('downloadCsvBtn'),
+
+    settingsGasUrl: document.getElementById('settingsGasUrl'),
+    saveGasUrlBtn: document.getElementById('saveGasUrlBtn'),
+    gasTestResult: document.getElementById('gasTestResult'),
+    newPinInput: document.getElementById('newPinInput'),
+    changePinBtn: document.getElementById('changePinBtn'),
+
+    qrModal: document.getElementById('qrModal'),
+    qrModalTitle: document.getElementById('qrModalTitle'),
+    qrModalBody: document.getElementById('qrModalBody'),
+    closeQrModalBtn: document.getElementById('closeQrModalBtn'),
+    detailModal: document.getElementById('detailModal'),
+    detailModalTitle: document.getElementById('detailModalTitle'),
+    detailModalBody: document.getElementById('detailModalBody'),
+    closeDetailModalBtn: document.getElementById('closeDetailModalBtn'),
+
+    toast: document.getElementById('toast')
+  };
+
+  var toastTimer = null;
+  function showToast(msg, type) {
+    els.toast.textContent = msg;
+    els.toast.className = 'toast' + (type ? ' is-' + type : '');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      els.toast.classList.add('hidden');
+    }, 3400);
+  }
+
+  function escapeHtml(str) {
+    return String(str === undefined || str === null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function defaultStudentBaseUrl() {
+    var cfg = window.APP_CONFIG || {};
+    var configured = String(cfg.DEFAULT_STUDENT_PAGE_URL || '').trim();
+    var proto = window.location.protocol;
+    var host = window.location.hostname;
+    if (configured && (proto === 'file:' || host === 'localhost' || host === '127.0.0.1')) {
+      return configured;
+    }
+    var href = window.location.href.split('?')[0].split('#')[0];
+    if (href.endsWith('/teacher.html')) {
+      return href.replace(/\/teacher\.html$/, '/index.html');
+    }
+    if (href.endsWith('/')) {
+      return href + 'index.html';
+    }
+    return href.replace(/[^/]*$/, 'index.html');
+  }
+
+  // =========================================================
+  // Auth & Data Loading
+  // =========================================================
+  function enterDashboard(isDemo) {
+    state.isDemo = Boolean(isDemo);
+    state.authenticated = true;
+    els.authSection.classList.add('hidden');
+    els.dashboardSection.classList.remove('hidden');
+    els.logoutBtn.classList.remove('hidden');
+    els.topRefreshBtn.classList.remove('hidden');
+
+    if (state.isDemo) {
+      els.modeBadge.textContent = '데모 모드';
+      els.modeBadge.className = 'badge badge-warning';
+      els.demoBanner.classList.remove('hidden');
+      state.config = ExamData.mergeConfig(null);
+      state.submissions = ExamData.createDemoSubmissions(state.config);
+      renderAll();
+    } else {
+      els.modeBadge.textContent = '실시간 연동됨';
+      els.modeBadge.className = 'badge badge-success';
+      els.demoBanner.classList.add('hidden');
+      renderAll();
+    }
+  }
+
+  function logout() {
+    state.authenticated = false;
+    state.isDemo = false;
+    state.pin = '';
+    stopAutoRefresh();
+    try {
+      sessionStorage.removeItem(SESSION_PIN_KEY);
+    } catch (_) {}
+    els.dashboardSection.classList.add('hidden');
+    els.authSection.classList.remove('hidden');
+    els.logoutBtn.classList.add('hidden');
+    els.topRefreshBtn.classList.add('hidden');
+    els.modeBadge.textContent = '연결 대기';
+    els.modeBadge.className = 'badge badge-neutral';
+  }
+
+  async function refreshFromServer() {
+    if (state.isDemo) {
+      state.submissions = state.submissions.map(function (s) {
+        var g = ExamData.gradeSubmission(s.answers, state.config);
+        return Object.assign({}, s, {
+          raw_score: g.rawScore,
+          max_score: g.maxScore,
+          score_100: g.score100,
+          final_score_100: s.override_score !== '' && s.override_score !== undefined ? Number(s.override_score) : g.score100,
+          level: ExamData.classifyLevel(s.override_score !== '' && s.override_score !== undefined ? Number(s.override_score) : g.score100, state.config.levels),
+          grading: g
+        });
+      });
+      renderResultsTab();
+      showToast('데모 데이터를 새로고침했습니다.', 'success');
+      return;
+    }
+
+    var data = await ApiClient.getTeacherData(state.pin);
+    state.config = ExamData.mergeConfig(data.config);
+    state.submissions = Array.isArray(data.submissions) ? data.submissions : [];
+    renderAll();
+  }
+
+  async function handleLogin() {
+    var gasUrl = els.loginGasUrl.value.trim();
+    var pin = els.loginPin.value.trim();
+    if (!gasUrl) {
+      showToast('Google Apps Script 웹앱 URL을 입력하거나 데모 모드를 이용하세요.', 'error');
+      return;
+    }
+    if (!pin) {
+      showToast('교사용 PIN 번호를 입력하세요.', 'error');
+      return;
+    }
+
+    els.loginBtn.disabled = true;
+    els.loginBtn.textContent = '연결 확인 중...';
+    try {
+      ApiClient.setGasUrl(gasUrl);
+      await ApiClient.verifyPin(pin);
+      state.pin = pin;
+      try {
+        sessionStorage.setItem(SESSION_PIN_KEY, pin);
+      } catch (_) {}
+      var data = await ApiClient.getTeacherData(pin);
+      state.config = ExamData.mergeConfig(data.config);
+      state.submissions = Array.isArray(data.submissions) ? data.submissions : [];
+      enterDashboard(false);
+      showToast('로그인되었습니다.', 'success');
+    } catch (err) {
+      showToast(err.message || '로그인에 실패했습니다.', 'error');
+    } finally {
+      els.loginBtn.disabled = false;
+      els.loginBtn.textContent = '연결 및 로그인';
+    }
+  }
+
+  // =========================================================
+  // Tabs
+  // =========================================================
+  function switchTab(tabName) {
+    state.activeTab = tabName;
+    document.querySelectorAll('.tab-btn').forEach(function (btn) {
+      btn.classList.toggle('is-active', btn.getAttribute('data-tab') === tabName);
+    });
+    document.querySelectorAll('.tab-panel').forEach(function (panel) {
+      panel.classList.toggle('hidden', panel.id !== 'tab-' + tabName);
+    });
+    if (tabName === 'qr') renderQrGrid();
+    if (tabName === 'results') renderResultsTab();
+  }
+
+  // =========================================================
+  // Tab 1: QR Distribution
+  // =========================================================
+  function renderQrConfigControls() {
+    if (!els.qrBaseUrl.value) {
+      els.qrBaseUrl.value = defaultStudentBaseUrl();
+    }
+    els.cfgDefaultGrade.value = String(state.config.defaultGrade || 6);
+    els.cfgMaxStudentNum.value = String(state.config.maxStudentNum || 28);
+    els.cfgExamOpen.checked = Boolean(state.config.examOpen);
+    els.cfgShowScore.checked = Boolean(state.config.showScoreToStudent);
+    els.cfgDuplicatePolicy.value = state.config.duplicatePolicy || 'overwrite';
+
+    var html = '';
+    for (var c = 1; c <= 15; c += 1) {
+      var checked = state.config.classes.indexOf(c) !== -1 ? 'checked' : '';
+      html +=
+        '<label class="class-chip">' +
+          '<input type="checkbox" class="cfg-class-check" value="' + c + '" ' + checked + ' />' +
+          '<span>' + c + '반</span>' +
+        '</label>';
+    }
+    els.classChipGrid.innerHTML = html;
+
+    els.classChipGrid.querySelectorAll('.cfg-class-check').forEach(function (chk) {
+      chk.addEventListener('change', function () {
+        state.config.classes = getCheckedClassesFromDom();
+        renderQrGrid();
+      });
+    });
+  }
+
+  function getCheckedClassesFromDom() {
+    var selected = [];
+    els.classChipGrid.querySelectorAll('.cfg-class-check:checked').forEach(function (chk) {
+      selected.push(Number(chk.value));
+    });
+    return selected.sort(function (a, b) { return a - b; });
+  }
+
+  function buildStudentQrUrl(classNum) {
+    var base = (els.qrBaseUrl.value || defaultStudentBaseUrl()).trim();
+    var grade = Number(els.cfgDefaultGrade.value) || state.config.defaultGrade || 6;
+    var maxNum = Number(els.cfgMaxStudentNum.value) || state.config.maxStudentNum || 28;
+    var sep = base.indexOf('?') === -1 ? '?' : '&';
+    var url = base + sep + 'grade=' + grade + '&class=' + classNum + '&maxNum=' + maxNum;
+    var gasUrl = ApiClient.getGasUrl();
+    if (gasUrl) {
+      url += '&api=' + encodeURIComponent(gasUrl);
+    }
+    return url;
+  }
+
+  function drawQrToCanvas(canvas, text, size) {
+    if (window.QRCode && typeof window.QRCode.toCanvas === 'function') {
+      window.QRCode.toCanvas(canvas, text, { width: size || 180, margin: 2 }, function (err) {
+        if (err) drawFallbackQrPlaceholder(canvas, text, size || 180);
+      });
+    } else {
+      drawFallbackQrPlaceholder(canvas, text, size || 180);
+    }
+  }
+
+  function drawFallbackQrPlaceholder(canvas, text, size) {
+    canvas.width = size;
+    canvas.height = size;
+    var ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(4, 4, size - 8, size - 8);
+    ctx.fillStyle = '#1e3a8a';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('QR 라이브러리 로드 대기', size / 2, size / 2 - 8);
+    ctx.fillStyle = '#64748b';
+    ctx.font = '11px sans-serif';
+    ctx.fillText('링크 복사·체험 버튼 사용 가능', size / 2, size / 2 + 14);
+    canvas.setAttribute('data-qr-text', text);
+  }
+
+  function renderQrGrid() {
+    var classes = state.config.classes.length ? state.config.classes : [1];
+    var grade = Number(els.cfgDefaultGrade.value) || state.config.defaultGrade || 6;
+
+    els.qrGrid.innerHTML = classes
+      .map(function (c) {
+        var url = buildStudentQrUrl(c);
+        return (
+          '<article class="qr-card" data-class="' + c + '">' +
+            '<h3 class="qr-card-title">' + grade + '학년 ' + c + '반</h3>' +
+            '<div class="helper-text" style="margin:0;">11단원 영어 수행평가</div>' +
+            '<div class="qr-canvas-box"><canvas id="qr-canvas-' + c + '" width="180" height="180"></canvas></div>' +
+            '<div class="qr-url-preview" title="' + escapeHtml(url) + '">' + escapeHtml(url) + '</div>' +
+            '<div class="qr-actions">' +
+              '<button type="button" class="btn btn-primary btn-sm qr-big-btn" data-class="' + c + '">큰 화면 보기</button>' +
+              '<button type="button" class="btn btn-secondary btn-sm qr-save-btn" data-class="' + c + '">PNG 저장</button>' +
+              '<button type="button" class="btn btn-secondary btn-sm qr-copy-btn" data-class="' + c + '">링크 복사</button>' +
+              '<a class="btn btn-ghost btn-sm" href="' + escapeHtml(url + '&preview=1') + '" target="_blank" rel="noopener">학생 화면 체험</a>' +
+            '</div>' +
+          '</article>'
+        );
+      })
+      .join('');
+
+    classes.forEach(function (c) {
+      var canvas = document.getElementById('qr-canvas-' + c);
+      if (canvas) drawQrToCanvas(canvas, buildStudentQrUrl(c), 180);
+    });
+
+    els.qrGrid.querySelectorAll('.qr-big-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        openQrFullscreenModal(Number(btn.getAttribute('data-class')));
+      });
+    });
+
+    els.qrGrid.querySelectorAll('.qr-save-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        downloadClassQrPng(Number(btn.getAttribute('data-class')));
+      });
+    });
+
+    els.qrGrid.querySelectorAll('.qr-copy-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var url = buildStudentQrUrl(Number(btn.getAttribute('data-class')));
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(url).then(function () {
+            showToast('학생 응시 링크를 복사했습니다.', 'success');
+          }).catch(function () {
+            showToast('복사에 실패했습니다. URL을 직접 복사하세요.', 'error');
+          });
+        } else {
+          showToast('클립보드 API를 지원하지 않는 환경입니다.', 'error');
+        }
+      });
+    });
+  }
+
+  function openQrFullscreenModal(classNum) {
+    var grade = Number(els.cfgDefaultGrade.value) || state.config.defaultGrade || 6;
+    var url = buildStudentQrUrl(classNum);
+    els.qrModalTitle.textContent = grade + '학년 ' + classNum + '반 수행평가 QR';
+    els.qrModalBody.innerHTML =
+      '<div style="font-size:15px; font-weight:700; color:var(--text-muted);">스마트폰/태블릿 카메라로 아래 QR 코드를 스캔하세요.</div>' +
+      '<div class="qr-canvas-box"><canvas id="qrModalCanvas" width="300" height="300"></canvas></div>' +
+      '<div class="qr-url-preview" style="max-height:none;">' + escapeHtml(url) + '</div>' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="qrModalSaveBtn">PNG로 저장</button>';
+
+    els.qrModal.classList.remove('hidden');
+    var modalCanvas = document.getElementById('qrModalCanvas');
+    drawQrToCanvas(modalCanvas, url, 300);
+    document.getElementById('qrModalSaveBtn').addEventListener('click', function () {
+      downloadClassQrPng(classNum);
+    });
+  }
+
+  function downloadClassQrPng(classNum) {
+    var grade = Number(els.cfgDefaultGrade.value) || state.config.defaultGrade || 6;
+    var srcCanvas = document.getElementById('qr-canvas-' + classNum);
+    if (!srcCanvas) return;
+
+    var out = document.createElement('canvas');
+    out.width = 420;
+    out.height = 490;
+    var ctx = out.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.fillStyle = '#1e3a8a';
+    ctx.font = 'bold 26px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(grade + '학년 ' + classNum + '반', out.width / 2, 46);
+    ctx.fillStyle = '#475569';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText('11단원 영어 수행평가 (Lesson 11)', out.width / 2, 76);
+    ctx.drawImage(srcCanvas, 40, 96, 340, 340);
+    ctx.fillStyle = '#64748b';
+    ctx.font = '14px sans-serif';
+    ctx.fillText('QR 스캔 후 번호를 선택해 응시하세요', out.width / 2, 466);
+
+    var a = document.createElement('a');
+    a.download = '11단원_수행평가_' + grade + '학년' + classNum + '반_QR.png';
+    a.href = out.toDataURL('image/png');
+    a.click();
+  }
+
+  // =========================================================
+  // Tab 2: Answer Key & Grading Settings
+  // =========================================================
+  function renderAnswerKeyEditor() {
+    var cfg = state.config;
+    var placeOpts = ExamData.MATCHING_ITEMS.places.map(function (p) {
+      return '<option value="' + p.id + '">' + p.symbol + ' ' + p.name + '</option>';
+    }).join('');
+    var trOpts = ExamData.MATCHING_ITEMS.transports.map(function (t) {
+      return '<option value="' + t.id + '">' + t.symbol + ' ' + t.name + '</option>';
+    }).join('');
+
+    els.keyMatchingGrid.innerHTML = ExamData.MATCHING_ITEMS.students
+      .map(function (st) {
+        var qk = 'q' + st.id;
+        return (
+          '<div class="key-matching-card">' +
+            '<div class="key-thumb-row">' +
+              '<img src="' + st.img + '" alt="' + escapeHtml(st.name) + '" />' +
+              '<div>' +
+                '<strong>' + st.label + '번 학생</strong>' +
+                '<div class="helper-text" style="margin:0;">배점 (점)</div>' +
+              '</div>' +
+              '<input type="number" class="form-input key-point-input" data-qk="' + qk + '" min="0" max="100" style="width:72px; margin-left:auto;" value="' + cfg.points[qk] + '" />' +
+            '</div>' +
+            '<div class="form-field">' +
+              '<label>목적지 정답</label>' +
+              '<select class="form-select key-place-select" data-qk="' + qk + '">' + placeOpts + '</select>' +
+            '</div>' +
+            '<div class="form-field" style="margin:0;">' +
+              '<label>교통수단 정답</label>' +
+              '<select class="form-select key-transport-select" data-qk="' + qk + '">' + trOpts + '</select>' +
+            '</div>' +
+          '</div>'
+        );
+      })
+      .join('');
+
+    ['q1', 'q2', 'q3'].forEach(function (qk) {
+      els.keyMatchingGrid.querySelector('.key-place-select[data-qk="' + qk + '"]').value = cfg.answerKey[qk].place;
+      els.keyMatchingGrid.querySelector('.key-transport-select[data-qk="' + qk + '"]').value = cfg.answerKey[qk].transport;
+    });
+
+    els.keyDialogueEditor.innerHTML = ExamData.DIALOGUE_QUESTIONS
+      .map(function (dq) {
+        var blanksHtml = dq.blankLabels
+          .map(function (lbl, idx) {
+            return (
+              '<div class="form-field" style="margin:0;">' +
+                '<label>' + escapeHtml(lbl) + '</label>' +
+                '<input type="text" class="form-input key-blank-input" data-qk="' + dq.id + '" data-bidx="' + idx + '" value="' + escapeHtml(cfg.answerKey[dq.id][idx] || '') + '" />' +
+              '</div>'
+            );
+          })
+          .join('');
+
+        return (
+          '<div class="dialogue-card" style="margin-bottom: 12px;">' +
+            '<div class="toolbar-row" style="margin-bottom: 8px;">' +
+              '<strong>' + dq.num + '번. ' + escapeHtml(dq.targetLabel) + '</strong>' +
+              '<div class="toolbar-group">' +
+                '<label style="font-size:13px; font-weight:700;">배점</label>' +
+                '<input type="number" class="form-input key-point-input" data-qk="' + dq.id + '" min="0" max="100" style="width:76px; padding:6px 10px;" value="' + cfg.points[dq.id] + '" />' +
+              '</div>' +
+            '</div>' +
+            '<div class="helper-text" style="margin:0 0 8px;">' + escapeHtml(dq.questionText) + '</div>' +
+            '<div class="key-blanks-grid">' + blanksHtml + '</div>' +
+          '</div>'
+        );
+      })
+      .join('');
+
+    els.optPartial.checked = Boolean(cfg.gradingOptions.allowPartialCredit);
+    els.optIgnoreCase.checked = Boolean(cfg.gradingOptions.ignoreCase);
+    els.optIgnoreSpaces.checked = Boolean(cfg.gradingOptions.ignoreSpaces);
+    els.optStripPunct.checked = Boolean(cfg.gradingOptions.stripEdgePunctuation);
+    els.lvlHigh.value = String(cfg.levels.high);
+    els.lvlMid.value = String(cfg.levels.mid);
+
+    document.querySelectorAll('.key-point-input').forEach(function (inp) {
+      inp.addEventListener('input', updateTotalPointsBadge);
+    });
+    updateTotalPointsBadge();
+  }
+
+  function updateTotalPointsBadge() {
+    var sum = 0;
+    document.querySelectorAll('.key-point-input').forEach(function (inp) {
+      sum += Number(inp.value) || 0;
+    });
+    els.totalPointsBadge.textContent = '총점 ' + sum + '점';
+    els.totalPointsBadge.className = sum === 100 ? 'badge badge-success' : 'badge badge-warning';
+  }
+
+  function collectConfigFromForms() {
+    var classes = getCheckedClassesFromDom();
+    if (!classes.length) classes = state.config.classes.slice();
+
+    var points = {};
+    document.querySelectorAll('.key-point-input').forEach(function (inp) {
+      points[inp.getAttribute('data-qk')] = Math.max(0, Number(inp.value) || 0);
+    });
+
+    var answerKey = {};
+    ['q1', 'q2', 'q3'].forEach(function (qk) {
+      var pEl = els.keyMatchingGrid.querySelector('.key-place-select[data-qk="' + qk + '"]');
+      var tEl = els.keyMatchingGrid.querySelector('.key-transport-select[data-qk="' + qk + '"]');
+      answerKey[qk] = { place: pEl.value, transport: tEl.value };
+    });
+
+    ExamData.DIALOGUE_QUESTIONS.forEach(function (dq) {
+      var arr = [];
+      for (var i = 0; i < dq.blankLabels.length; i += 1) {
+        var inp = els.keyDialogueEditor.querySelector('.key-blank-input[data-qk="' + dq.id + '"][data-bidx="' + i + '"]');
+        arr.push(inp ? inp.value.trim() : '');
+      }
+      answerKey[dq.id] = arr;
+    });
+
+    return ExamData.mergeConfig({
+      examOpen: els.cfgExamOpen.checked,
+      showScoreToStudent: els.cfgShowScore.checked,
+      duplicatePolicy: els.cfgDuplicatePolicy.value,
+      defaultGrade: Number(els.cfgDefaultGrade.value) || 6,
+      classes: classes,
+      maxStudentNum: Math.max(1, Math.min(35, Number(els.cfgMaxStudentNum.value) || 28)),
+      points: points,
+      answerKey: answerKey,
+      gradingOptions: {
+        allowPartialCredit: els.optPartial.checked,
+        ignoreCase: els.optIgnoreCase.checked,
+        ignoreSpaces: els.optIgnoreSpaces.checked,
+        stripEdgePunctuation: els.optStripPunct.checked
+      },
+      levels: {
+        high: Number(els.lvlHigh.value) || 80,
+        mid: Number(els.lvlMid.value) || 60
+      }
+    });
+  }
+
+  async function saveConfig(andRegrade) {
+    var nextCfg = collectConfigFromForms();
+    state.config = nextCfg;
+
+    if (state.isDemo) {
+      if (andRegrade) await refreshFromServer();
+      renderAll();
+      showToast(andRegrade ? '데모 설정 저장 및 전체 재채점이 완료되었습니다.' : '데모 설정을 반영했습니다.', 'success');
+      return;
+    }
+
+    try {
+      await ApiClient.saveConfig(state.pin, nextCfg);
+      if (andRegrade) {
+        var res = await ApiClient.regradeAll(state.pin);
+        state.submissions = res.submissions || [];
+        showToast('설정 저장 및 ' + (res.updatedCount || 0) + '명 재채점을 완료했습니다.', 'success');
+      } else {
+        showToast('설정을 저장했습니다.', 'success');
+      }
+      renderAll();
+    } catch (err) {
+      showToast(err.message || '설정 저장에 실패했습니다.', 'error');
+    }
+  }
+
+  // =========================================================
+  // Tab 3: Results & Analytics
+  // =========================================================
+  function populateClassSelectors() {
+    var classSet = {};
+    state.config.classes.forEach(function (c) { classSet[c] = true; });
+    state.submissions.forEach(function (s) { classSet[Number(s.class_num)] = true; });
+    var classes = Object.keys(classSet).map(Number).sort(function (a, b) { return a - b; });
+
+    var prevFilter = els.filterClassSelect.value || 'all';
+    var prevExcel = els.excelScopeSelect.value || 'all';
+
+    var filterHtml = '<option value="all">전체 반</option>' +
+      classes.map(function (c) { return '<option value="' + c + '">' + c + '반</option>'; }).join('');
+    els.filterClassSelect.innerHTML = filterHtml;
+    els.filterClassSelect.value = classes.map(String).indexOf(prevFilter) !== -1 ? prevFilter : 'all';
+
+    var excelHtml = '<option value="all">전체 반 통합 내보내기</option>' +
+      classes.map(function (c) { return '<option value="' + c + '">' + c + '반 단독 내보내기</option>'; }).join('');
+    els.excelScopeSelect.innerHTML = excelHtml;
+    els.excelScopeSelect.value = classes.map(String).indexOf(prevExcel) !== -1 ? prevExcel : 'all';
+  }
+
+  function getFilteredSortedSubmissions() {
+    var cls = els.filterClassSelect.value || 'all';
+    var sortBy = els.sortSelect.value || 'num';
+    var search = els.searchStudentInput.value.trim();
+
+    var list = state.submissions.filter(function (s) {
+      if (cls !== 'all' && Number(s.class_num) !== Number(cls)) return false;
+      if (search && String(s.student_num).indexOf(search) === -1) return false;
+      return true;
+    });
+
+    list.sort(function (a, b) {
+      if (sortBy === 'score_desc') {
+        return ExamData.getEffectiveScore100(b) - ExamData.getEffectiveScore100(a);
+      }
+      if (sortBy === 'score_asc') {
+        return ExamData.getEffectiveScore100(a) - ExamData.getEffectiveScore100(b);
+      }
+      if (sortBy === 'recent') {
+        return String(b.submitted_at || '').localeCompare(String(a.submitted_at || ''));
+      }
+      if (Number(a.class_num) !== Number(b.class_num)) {
+        return Number(a.class_num) - Number(b.class_num);
+      }
+      return Number(a.student_num) - Number(b.student_num);
+    });
+
+    return list;
+  }
+
+  function renderResultsTab() {
+    var filterCls = els.filterClassSelect.value || 'all';
+    var analytics = ExamData.computeAnalytics(state.submissions, state.config, filterCls);
+    var list = getFilteredSortedSubmissions();
+
+    // KPI Grid
+    var totalLv = analytics.count || 1;
+    els.kpiGrid.innerHTML =
+      '<div class="kpi-card">' +
+        '<div class="kpi-label">응시 인원</div>' +
+        '<div class="kpi-value">' + analytics.count + '명</div>' +
+        '<div class="kpi-sub">' + (filterCls === 'all' ? '전체 반 합계' : filterCls + '반 기준') + '</div>' +
+      '</div>' +
+      '<div class="kpi-card">' +
+        '<div class="kpi-label">평균 점수 (100점 환산)</div>' +
+        '<div class="kpi-value">' + analytics.avg + '점</div>' +
+        '<div class="kpi-sub">표준편차 ' + analytics.sd + '점</div>' +
+      '</div>' +
+      '<div class="kpi-card">' +
+        '<div class="kpi-label">최고 / 최저 점수</div>' +
+        '<div class="kpi-value">' + analytics.max + ' / ' + analytics.min + '</div>' +
+        '<div class="kpi-sub">100점 환산 기준</div>' +
+      '</div>' +
+      '<div class="kpi-card">' +
+        '<div class="kpi-label">성취수준 분포 (상/중/하)</div>' +
+        '<div class="kpi-value" style="font-size:20px;">' +
+          '<span style="color:#059669;">상 ' + analytics.levelCounts['상'] + '</span> · ' +
+          '<span style="color:#d97706;">중 ' + analytics.levelCounts['중'] + '</span> · ' +
+          '<span style="color:#dc2626;">하 ' + analytics.levelCounts['하'] + '</span>' +
+        '</div>' +
+        '<div class="kpi-sub">상 ' + Math.round((analytics.levelCounts['상'] / totalLv) * 100) + '% · 중 ' + Math.round((analytics.levelCounts['중'] / totalLv) * 100) + '% · 하 ' + Math.round((analytics.levelCounts['하'] / totalLv) * 100) + '%</div>' +
+      '</div>';
+
+    // Missing student numbers
+    if (filterCls !== 'all') {
+      els.missingCard.classList.remove('hidden');
+      els.missingTitle.textContent = filterCls + '반 미응시 번호 현황 (1~' + state.config.maxStudentNum + '번)';
+      els.missingCountBadge.textContent = analytics.missingNumbers.length + '명 미응시';
+      els.missingNumsWrap.innerHTML = analytics.missingNumbers.length
+        ? analytics.missingNumbers.map(function (n) { return '<span class="missing-pill">' + n + '번</span>'; }).join('')
+        : '<span class="badge badge-success">전원 응시 완료</span>';
+    } else {
+      els.missingCard.classList.add('hidden');
+    }
+
+    // Question accuracy bar chart
+    els.questionChart.innerHTML = analytics.questionStats
+      .map(function (qs) {
+        var cls = qs.accuracy >= 80 ? 'is-good' : qs.accuracy >= 55 ? 'is-mid' : 'is-low';
+        return (
+          '<div class="bar-row">' +
+            '<span>' + escapeHtml(qs.label) + '</span>' +
+            '<div class="bar-track"><div class="bar-fill ' + cls + '" style="width:' + qs.accuracy + '%;"></div></div>' +
+            '<span style="text-align:right;">' + qs.accuracy + '%</span>' +
+          '</div>'
+        );
+      })
+      .join('');
+
+    // Per-class average & stacked level bar
+    els.classChart.innerHTML = analytics.classSummary
+      .map(function (cs) {
+        var tot = cs.count || 1;
+        var pH = (cs.levels['상'] / tot) * 100;
+        var pM = (cs.levels['중'] / tot) * 100;
+        var pL = (cs.levels['하'] / tot) * 100;
+        return (
+          '<div class="bar-row" style="grid-template-columns: 95px minmax(0,1fr) 90px;">' +
+            '<span>' + cs.classNum + '반 (' + cs.count + '명)</span>' +
+            '<div class="bar-track" title="상 ' + cs.levels['상'] + ' / 중 ' + cs.levels['중'] + ' / 하 ' + cs.levels['하'] + '">' +
+              (cs.count
+                ? '<div class="stack-high" style="width:' + pH + '%;"></div>' +
+                  '<div class="stack-mid" style="width:' + pM + '%;"></div>' +
+                  '<div class="stack-low" style="width:' + pL + '%;"></div>'
+                : '') +
+            '</div>' +
+            '<span style="text-align:right;">평균 ' + cs.avg + '점</span>' +
+          '</div>'
+        );
+      })
+      .join('');
+
+    // Weakest blanks badge
+    if (analytics.count > 0) {
+      els.weakestBadgeWrap.innerHTML = analytics.weakestBlanks
+        .slice(0, 2)
+        .map(function (wb) {
+          return '<span class="badge badge-danger" style="margin-left:6px;">취약: ' + escapeHtml(wb.label) + ' (' + wb.accuracy + '%)</span>';
+        })
+        .join('');
+    } else {
+      els.weakestBadgeWrap.innerHTML = '';
+    }
+
+    // Blank stats grid
+    els.blankStatGrid.innerHTML = analytics.blankStats
+      .map(function (bs) {
+        var topWrongText = bs.topWrong.length
+          ? bs.topWrong.map(function (w) { return escapeHtml(w.text) + '(' + w.count + ')'; }).join(', ')
+          : '오답 없음';
+        var badgeCls = bs.accuracy >= 80 ? 'badge-success' : bs.accuracy >= 55 ? 'badge-warning' : 'badge-danger';
+        return (
+          '<div class="blank-stat-item">' +
+            '<div class="toolbar-row" style="margin-bottom:4px;">' +
+              '<strong>' + escapeHtml(bs.label) + '</strong>' +
+              '<span class="badge ' + badgeCls + '">' + bs.accuracy + '%</span>' +
+            '</div>' +
+            '<div class="helper-text" style="margin:0;">정답: <code>' + escapeHtml(bs.expected) + '</code></div>' +
+            '<div class="helper-text" style="margin:3px 0 0;">주요 오답: ' + topWrongText + '</div>' +
+          '</div>'
+        );
+      })
+      .join('');
+
+    // Student Table
+    els.tableCountBadge.textContent = list.length + '명 표시';
+    if (!list.length) {
+      els.resultsTableBody.innerHTML =
+        '<tr><td colspan="13" style="padding: 28px; color: var(--text-light);">표시할 제출 결과가 없습니다.</td></tr>';
+      return;
+    }
+
+    els.resultsTableBody.innerHTML = list
+      .map(function (s) {
+        var g = s.grading || ExamData.gradeSubmission(s.answers, state.config);
+        var eff = ExamData.getEffectiveScore100(s);
+        var lv = ExamData.getEffectiveLevel(s, state.config);
+        var lvBadge = lv === '상' ? 'badge-success' : lv === '중' ? 'badge-warning' : 'badge-danger';
+        var hasOv = s.override_score !== '' && s.override_score !== null && s.override_score !== undefined;
+
+        function cellHtml(qk) {
+          var q = g.questions[qk];
+          var cls = q.status === 'O' ? 'status-O' : q.status === '△' ? 'status-tri' : 'status-X';
+          return '<td class="' + cls + '" title="' + q.score + '/' + q.maxScore + '점">' + q.status + ' (' + q.score + ')</td>';
+        }
+
+        return (
+          '<tr>' +
+            '<td>' + s.grade + '학년 ' + s.class_num + '반</td>' +
+            '<td><strong>' + s.student_num + '번</strong></td>' +
+            cellHtml('q1') +
+            cellHtml('q2') +
+            cellHtml('q3') +
+            cellHtml('q4') +
+            cellHtml('q5') +
+            cellHtml('q6') +
+            '<td>' + g.rawScore + ' / ' + g.maxScore + '</td>' +
+            '<td><strong>' + eff + '점</strong>' + (hasOv ? ' <span class="badge badge-primary" style="font-size:10px;">조정</span>' : '') + '</td>' +
+            '<td><span class="badge ' + lvBadge + '">' + lv + '</span></td>' +
+            '<td style="font-size:12px; color:var(--text-light);">' + escapeHtml(s.submitted_at || '') + '</td>' +
+            '<td><button type="button" class="btn btn-secondary btn-sm view-detail-btn" data-id="' + escapeHtml(s.submission_id) + '">상세·수정</button></td>' +
+          '</tr>'
+        );
+      })
+      .join('');
+
+    els.resultsTableBody.querySelectorAll('.view-detail-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        openStudentDetailModal(btn.getAttribute('data-id'));
+      });
+    });
+  }
+
+  function openStudentDetailModal(subId) {
+    var sub = state.submissions.find(function (s) { return String(s.submission_id) === String(subId); });
+    if (!sub) return;
+    state.selectedSubmissionId = subId;
+
+    var ans = ExamData.normalizeStudentAnswers(sub.answers);
+    var g = sub.grading || ExamData.gradeSubmission(ans, state.config);
+    var key = state.config.answerKey;
+
+    els.detailModalTitle.textContent = sub.grade + '학년 ' + sub.class_num + '반 ' + sub.student_num + '번 답안 상세';
+
+    var matchRows = ['q1', 'q2', 'q3']
+      .map(function (qk, i) {
+        var q = g.questions[qk];
+        var st = ans[qk];
+        var k = key[qk];
+        return (
+          '<tr>' +
+            '<td><strong>' + (i + 1) + '번</strong></td>' +
+            '<td>' + escapeHtml(ExamData.getPlaceLabel(st.place)) + ' → ' + escapeHtml(ExamData.getTransportLabel(st.transport)) + '</td>' +
+            '<td>' + escapeHtml(ExamData.getPlaceLabel(k.place)) + ' → ' + escapeHtml(ExamData.getTransportLabel(k.transport)) + '</td>' +
+            '<td><strong>' + q.status + ' (' + q.score + '/' + q.maxScore + ')</strong></td>' +
+          '</tr>'
+        );
+      })
+      .join('');
+
+    var blankRows = '';
+    ExamData.DIALOGUE_QUESTIONS.forEach(function (dq) {
+      var q = g.questions[dq.id];
+      dq.blankLabels.forEach(function (lbl, idx) {
+        var stVal = ans[dq.id][idx] || '(미입력)';
+        var ok = q.details.blanks[idx];
+        blankRows +=
+          '<tr>' +
+            '<td>' + escapeHtml(lbl) + '</td>' +
+            '<td><code>' + escapeHtml(stVal) + '</code></td>' +
+            '<td><code>' + escapeHtml(key[dq.id][idx]) + '</code></td>' +
+            '<td class="' + (ok ? 'status-O' : 'status-X') + '">' + (ok ? 'O' : 'X') + '</td>' +
+          '</tr>';
+      });
+    });
+
+    els.detailModalBody.innerHTML =
+      '<div class="table-wrap" style="margin-bottom: 14px;">' +
+        '<table class="data-table">' +
+          '<thead><tr><th>문항</th><th>학생 답안</th><th>정답</th><th>결과</th></tr></thead>' +
+          '<tbody>' + matchRows + blankRows + '</tbody>' +
+        '</table>' +
+      '</div>' +
+      '<div class="analytics-grid" style="margin-bottom:0;">' +
+        '<div class="form-field" style="margin:0;">' +
+          '<label for="overrideScoreInput">교사 조정 점수 (0~100, 비우면 자동 점수 ' + g.score100 + '점 사용)</label>' +
+          '<input type="number" id="overrideScoreInput" class="form-input" min="0" max="100" step="0.5" value="' + (sub.override_score !== '' && sub.override_score !== undefined ? sub.override_score : '') + '" />' +
+        '</div>' +
+        '<div class="form-field" style="margin:0;">' +
+          '<label for="teacherNoteInput">교사 메모</label>' +
+          '<input type="text" id="teacherNoteInput" class="form-input" value="' + escapeHtml(sub.teacher_note || '') + '" placeholder="예: 철자 근접 인정" />' +
+        '</div>' +
+      '</div>' +
+      '<div class="modal-footer" style="justify-content: space-between;">' +
+        '<button type="button" id="deleteSubBtn" class="btn btn-danger btn-sm">이 제출 삭제</button>' +
+        '<div class="toolbar-group">' +
+          '<button type="button" id="cancelDetailBtn" class="btn btn-secondary">닫기</button>' +
+          '<button type="button" id="saveOverrideBtn" class="btn btn-primary">점수/메모 저장</button>' +
+        '</div>' +
+      '</div>';
+
+    els.detailModal.classList.remove('hidden');
+
+    document.getElementById('cancelDetailBtn').addEventListener('click', function () {
+      els.detailModal.classList.add('hidden');
+    });
+
+    document.getElementById('saveOverrideBtn').addEventListener('click', async function () {
+      var ovRaw = document.getElementById('overrideScoreInput').value.trim();
+      var ovVal = ovRaw === '' ? '' : Number(ovRaw);
+      var note = document.getElementById('teacherNoteInput').value.trim();
+      if (ovVal !== '' && (!Number.isFinite(ovVal) || ovVal < 0 || ovVal > 100)) {
+        showToast('조정 점수는 0~100 사이여야 합니다.', 'error');
+        return;
+      }
+
+      if (state.isDemo) {
+        sub.override_score = ovVal;
+        sub.final_score_100 = ovVal !== '' ? ovVal : g.score100;
+        sub.level = ExamData.classifyLevel(sub.final_score_100, state.config.levels);
+        sub.teacher_note = note;
+        els.detailModal.classList.add('hidden');
+        renderResultsTab();
+        showToast('데모 학생 점수가 업데이트되었습니다.', 'success');
+        return;
+      }
+
+      try {
+        var res = await ApiClient.updateOverride(state.pin, subId, ovVal, note);
+        var idx = state.submissions.findIndex(function (x) { return String(x.submission_id) === String(subId); });
+        if (idx !== -1 && res.submission) {
+          state.submissions[idx] = res.submission;
+        }
+        els.detailModal.classList.add('hidden');
+        renderResultsTab();
+        showToast('점수 및 메모를 저장했습니다.', 'success');
+      } catch (err) {
+        showToast(err.message || '저장에 실패했습니다.', 'error');
+      }
+    });
+
+    document.getElementById('deleteSubBtn').addEventListener('click', async function () {
+      if (!window.confirm('정말 이 학생의 제출 기록을 삭제할까요?')) return;
+      if (state.isDemo) {
+        state.submissions = state.submissions.filter(function (x) { return String(x.submission_id) !== String(subId); });
+        els.detailModal.classList.add('hidden');
+        renderResultsTab();
+        showToast('데모 제출 기록을 삭제했습니다.', 'success');
+        return;
+      }
+      try {
+        await ApiClient.deleteSubmission(state.pin, subId);
+        state.submissions = state.submissions.filter(function (x) { return String(x.submission_id) !== String(subId); });
+        els.detailModal.classList.add('hidden');
+        renderResultsTab();
+        showToast('제출 기록을 삭제했습니다.', 'success');
+      } catch (err) {
+        showToast(err.message || '삭제에 실패했습니다.', 'error');
+      }
+    });
+  }
+
+  // =========================================================
+  // Tab 4: Excel Export
+  // =========================================================
+  function exportExcel(scopeClass) {
+    var targetScope = scopeClass || els.excelScopeSelect.value || 'all';
+    var filtered =
+      targetScope === 'all'
+        ? state.submissions.slice()
+        : state.submissions.filter(function (s) { return Number(s.class_num) === Number(targetScope); });
+
+    if (!filtered.length) {
+      showToast('내보낼 제출 데이터가 없습니다.', 'error');
+      return;
+    }
+
+    var scopeLabel = targetScope === 'all' ? '전체 반' : targetScope + '반';
+    var sheets = ExamData.buildExcelSheetsData(filtered, state.config, scopeLabel);
+    var today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    var fileBase = '11단원_수행평가_성적분석_' + (targetScope === 'all' ? '전체' : targetScope + '반') + '_' + today;
+
+    if (window.XLSX && window.XLSX.utils) {
+      var wb = window.XLSX.utils.book_new();
+      Object.keys(sheets).forEach(function (sheetName) {
+        var ws = window.XLSX.utils.aoa_to_sheet(sheets[sheetName]);
+        window.XLSX.utils.book_append_sheet(wb, ws, sheetName);
+      });
+      window.XLSX.writeFile(wb, fileBase + '.xlsx');
+      showToast('엑셀 파일(' + fileBase + '.xlsx)을 다운로드했습니다.', 'success');
+    } else {
+      downloadCsvFallback(sheets['성적표'], fileBase + '.csv');
+      showToast('오프라인 상태여서 CSV로 다운로드했습니다.', 'success');
+    }
+  }
+
+  function downloadCsvFallback(rows, filename) {
+    var csv = '\uFEFF' + rows
+      .map(function (row) {
+        return row
+          .map(function (cell) {
+            var s = String(cell === undefined || cell === null ? '' : cell);
+            return '"' + s.replace(/"/g, '""') + '"';
+          })
+          .join(',');
+      })
+      .join('\r\n');
+
+    var blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
+
+  // =========================================================
+  // Auto Refresh & Render All
+  // =========================================================
+  function stopAutoRefresh() {
+    if (state.autoRefreshTimer) {
+      clearInterval(state.autoRefreshTimer);
+      state.autoRefreshTimer = null;
+    }
+    els.autoRefreshCheck.checked = false;
+  }
+
+  function renderAll() {
+    els.settingsGasUrl.value = ApiClient.getGasUrl();
+    renderQrConfigControls();
+    renderQrGrid();
+    renderAnswerKeyEditor();
+    populateClassSelectors();
+    renderResultsTab();
+  }
+
+  // =========================================================
+  // Init & Event Bindings
+  // =========================================================
+  async function init() {
+    els.loginGasUrl.value = ApiClient.getGasUrl();
+    els.settingsGasUrl.value = ApiClient.getGasUrl();
+    els.qrBaseUrl.value = defaultStudentBaseUrl();
+
+    // Tab clicks
+    document.querySelectorAll('.tab-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        switchTab(btn.getAttribute('data-tab'));
+      });
+    });
+
+    els.loginBtn.addEventListener('click', handleLogin);
+    els.loginPin.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') handleLogin();
+    });
+    els.enterDemoBtn.addEventListener('click', function () {
+      enterDashboard(true);
+    });
+    els.exitDemoBtn.addEventListener('click', logout);
+    els.logoutBtn.addEventListener('click', logout);
+
+    els.topRefreshBtn.addEventListener('click', function () {
+      refreshFromServer().catch(function (err) { showToast(err.message, 'error'); });
+    });
+
+    // QR Tab events
+    els.presetClassesBtn.addEventListener('click', function () {
+      state.config.classes = [1, 2, 3, 4, 5, 6];
+      renderQrConfigControls();
+      renderQrGrid();
+    });
+    els.cfgDefaultGrade.addEventListener('change', renderQrGrid);
+    els.cfgMaxStudentNum.addEventListener('change', renderQrGrid);
+    els.qrBaseUrl.addEventListener('input', renderQrGrid);
+    els.saveQrConfigBtn.addEventListener('click', function () { saveConfig(false); });
+    els.printQrBtn.addEventListener('click', function () { window.print(); });
+
+    // Answer Key Tab events
+    els.saveAnswerConfigBtn.addEventListener('click', function () { saveConfig(false); });
+    els.saveAndRegradeBtn.addEventListener('click', function () { saveConfig(true); });
+
+    // Results Tab events
+    els.filterClassSelect.addEventListener('change', renderResultsTab);
+    els.sortSelect.addEventListener('change', renderResultsTab);
+    els.searchStudentInput.addEventListener('input', renderResultsTab);
+    els.resultsRefreshBtn.addEventListener('click', function () {
+      refreshFromServer().catch(function (err) { showToast(err.message, 'error'); });
+    });
+    els.quickExcelBtn.addEventListener('click', function () {
+      exportExcel(els.filterClassSelect.value || 'all');
+    });
+    els.autoRefreshCheck.addEventListener('change', function () {
+      if (els.autoRefreshCheck.checked) {
+        state.autoRefreshTimer = setInterval(function () {
+          refreshFromServer().catch(function () {});
+        }, 15000);
+        showToast('15초 자동 새로고침을 켰습니다.', 'success');
+      } else {
+        stopAutoRefresh();
+      }
+    });
+
+    // Excel Tab events
+    els.downloadExcelBtn.addEventListener('click', function () {
+      exportExcel(els.excelScopeSelect.value || 'all');
+    });
+    els.downloadCsvBtn.addEventListener('click', function () {
+      var scope = els.excelScopeSelect.value || 'all';
+      var filtered = scope === 'all'
+        ? state.submissions.slice()
+        : state.submissions.filter(function (s) { return Number(s.class_num) === Number(scope); });
+      if (!filtered.length) {
+        showToast('내보낼 제출 데이터가 없습니다.', 'error');
+        return;
+      }
+      var sheets = ExamData.buildExcelSheetsData(filtered, state.config, scope === 'all' ? '전체 반' : scope + '반');
+      downloadCsvFallback(sheets['성적표'], '11단원_수행평가_성적표.csv');
+      showToast('CSV 파일을 다운로드했습니다.', 'success');
+    });
+
+    // Settings Tab events
+    els.saveGasUrlBtn.addEventListener('click', async function () {
+      var url = els.settingsGasUrl.value.trim();
+      ApiClient.setGasUrl(url);
+      els.loginGasUrl.value = url;
+      if (!url) {
+        els.gasTestResult.textContent = 'URL이 비워졌습니다.';
+        renderQrGrid();
+        return;
+      }
+      els.gasTestResult.textContent = '연결 테스트 중...';
+      try {
+        var res = await ApiClient.healthCheck(url);
+        els.gasTestResult.textContent = '연결 성공! (' + (res.timestamp || 'OK') + ')';
+        showToast('Apps Script 연결을 확인했습니다.', 'success');
+        renderQrGrid();
+      } catch (err) {
+        els.gasTestResult.textContent = '연결 실패: ' + err.message;
+        showToast('연결 실패: ' + err.message, 'error');
+      }
+    });
+
+    els.changePinBtn.addEventListener('click', async function () {
+      var nextPin = els.newPinInput.value.trim();
+      if (nextPin.length < 4) {
+        showToast('PIN은 4자리 이상 입력하세요.', 'error');
+        return;
+      }
+      if (state.isDemo) {
+        showToast('데모 모드에서는 PIN을 변경할 수 없습니다.', 'error');
+        return;
+      }
+      try {
+        await ApiClient.changePin(state.pin, nextPin);
+        state.pin = nextPin;
+        try { sessionStorage.setItem(SESSION_PIN_KEY, nextPin); } catch (_) {}
+        els.newPinInput.value = '';
+        showToast('교사용 PIN이 변경되었습니다.', 'success');
+      } catch (err) {
+        showToast(err.message || 'PIN 변경 실패', 'error');
+      }
+    });
+
+    // Modals
+    els.closeQrModalBtn.addEventListener('click', function () { els.qrModal.classList.add('hidden'); });
+    els.qrModal.addEventListener('click', function (e) { if (e.target === els.qrModal) els.qrModal.classList.add('hidden'); });
+    els.closeDetailModalBtn.addEventListener('click', function () { els.detailModal.classList.add('hidden'); });
+    els.detailModal.addEventListener('click', function (e) { if (e.target === els.detailModal) els.detailModal.classList.add('hidden'); });
+
+    // Auto-restore session if PIN & GAS URL saved
+    try {
+      var savedPin = sessionStorage.getItem(SESSION_PIN_KEY);
+      var savedUrl = ApiClient.getGasUrl();
+      if (savedPin && savedUrl) {
+        els.loginPin.value = savedPin;
+        state.pin = savedPin;
+        var data = await ApiClient.getTeacherData(savedPin);
+        state.config = ExamData.mergeConfig(data.config);
+        state.submissions = Array.isArray(data.submissions) ? data.submissions : [];
+        enterDashboard(false);
+      }
+    } catch (_) {
+      // stay on login screen
+    }
+  }
+
+  init();
+})();

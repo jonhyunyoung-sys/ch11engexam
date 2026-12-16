@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lesson 11 영어 수행평가 - 교사용 관리</title>
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <!-- Top Bar -->
+  <header class="topbar no-print">
+    <div class="topbar-inner">
+      <div class="brand-wrap">
+        <div class="lesson-oval" style="width: 60px; height: 42px;">
+          <span class="lesson-oval-label" style="font-size: 9px;">Lesson</span>
+          <span class="lesson-oval-num" style="font-size: 16px;">11</span>
+        </div>
+        <div>
+          <h1 class="brand-title">11단원 수행평가 교사용 관리</h1>
+          <div class="helper-text" style="margin:0;">11. How Can I Get to the Library? · GitHub Pages + Apps Script</div>
+        </div>
+      </div>
+
+      <div class="toolbar-group">
+        <span id="modeBadge" class="badge badge-neutral">연결 대기</span>
+        <button type="button" id="topRefreshBtn" class="btn btn-secondary btn-sm hidden">새로고침</button>
+        <button type="button" id="logoutBtn" class="btn btn-ghost btn-sm hidden">로그아웃</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="container-wide">
+    <!-- Login / Connection Gate -->
+    <section id="authSection" class="card auth-card">
+      <h2 style="margin: 0 0 6px; font-size: 22px; font-weight: 900;">교사용 로그인</h2>
+      <p class="helper-text" style="margin: 0 0 18px;">
+        Google Apps Script 웹앱 주소를 연결하고 교사용 PIN(초기값: <code>1234</code>)으로 로그인하세요.
+      </p>
+
+      <div class="form-field">
+        <label for="loginGasUrl">Google Apps Script 웹앱 URL</label>
+        <input type="url" id="loginGasUrl" class="form-input" placeholder="https://script.google.com/macros/s/.../exec" />
+        <div class="helper-text">아직 서버를 배포하지 않았다면 아래 데모 모드로 모든 기능을 먼저 체험할 수 있습니다.</div>
+      </div>
+
+      <div class="form-field">
+        <label for="loginPin">교사용 PIN</label>
+        <input type="password" id="loginPin" class="form-input" placeholder="초기 PIN: 1234" value="" />
+      </div>
+
+      <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 18px;">
+        <button type="button" id="loginBtn" class="btn btn-primary btn-lg" style="width: 100%;">연결 및 로그인</button>
+        <button type="button" id="enterDemoBtn" class="btn btn-secondary" style="width: 100%;">데모 모드로 체험하기 (샘플 데이터 18명)</button>
+      </div>
+    </section>
+
+    <!-- Main Dashboard -->
+    <main id="dashboardSection" class="hidden">
+      <div id="demoBanner" class="banner banner-warning hidden no-print">
+        <span><strong>데모 모드 실행 중</strong> — 샘플 학생 18명의 데이터로 동작하며, 실제 Google Sheets에는 저장되지 않습니다.</span>
+        <button type="button" id="exitDemoBtn" class="btn btn-secondary btn-sm">실제 서버 연결</button>
+      </div>
+
+      <!-- Navigation Tabs -->
+      <nav class="tab-nav no-print" aria-label="교사 메뉴">
+        <button type="button" class="tab-btn is-active" data-tab="qr">1. QR 코드 배포</button>
+        <button type="button" class="tab-btn" data-tab="answer">2. 정답 및 채점 설정</button>
+        <button type="button" class="tab-btn" data-tab="results">3. 성적 조회 및 분석</button>
+        <button type="button" class="tab-btn" data-tab="excel">4. 엑셀 내보내기</button>
+        <button type="button" class="tab-btn" data-tab="settings">5. 연동 설정 · 가이드</button>
+      </nav>
+
+      <!-- TAB 1: QR Code Distribution -->
+      <section id="tab-qr" class="tab-panel">
+        <div class="card qr-config-card no-print">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">반별 QR 코드 생성 및 응시 설정</h2>
+              <p class="section-desc">학생이 QR을 스캔하면 학년과 반이 자동 선택되어 본인 번호만 고르고 바로 응시합니다.</p>
+            </div>
+            <div class="toolbar-group">
+              <button type="button" id="saveQrConfigBtn" class="btn btn-primary">설정 저장</button>
+              <button type="button" id="printQrBtn" class="btn btn-secondary">전체 반 QR 인쇄</button>
+            </div>
+          </div>
+
+          <div class="identity-grid" style="margin-bottom: 14px;">
+            <div class="form-field" style="margin:0;">
+              <label for="qrBaseUrl">학생 페이지 주소 (index.html)</label>
+              <input type="url" id="qrBaseUrl" class="form-input" />
+            </div>
+            <div class="form-field" style="margin:0;">
+              <label for="cfgDefaultGrade">학년</label>
+              <select id="cfgDefaultGrade" class="form-select">
+                <option value="1">1학년</option>
+                <option value="2">2학년</option>
+                <option value="3">3학년</option>
+                <option value="4">4학년</option>
+                <option value="5">5학년</option>
+                <option value="6">6학년</option>
+              </select>
+            </div>
+            <div class="form-field" style="margin:0;">
+              <label for="cfgMaxStudentNum">반별 최대 번호 (1~35)</label>
+              <input type="number" id="cfgMaxStudentNum" class="form-input" min="1" max="35" value="28" />
+            </div>
+          </div>
+
+          <div class="form-field">
+            <label>
+              배포할 반 선택
+              <button type="button" id="presetClassesBtn" class="unlock-link" style="margin-left: 8px;">1~6반 빠른 선택</button>
+            </label>
+            <div id="classChipGrid" class="class-chip-grid"></div>
+          </div>
+
+          <div class="toolbar-row" style="padding-top: 10px; border-top: 1px solid var(--border);">
+            <div class="toolbar-group">
+              <label class="class-chip">
+                <input type="checkbox" id="cfgExamOpen" checked />
+                <span>시험 응시 허용 (열림)</span>
+              </label>
+              <label class="class-chip">
+                <input type="checkbox" id="cfgShowScore" />
+                <span>제출 직후 학생에게 점수 공개</span>
+              </label>
+            </div>
+            <div class="toolbar-group">
+              <label for="cfgDuplicatePolicy" style="font-size:13px; font-weight:700; color:var(--text-muted);">중복 제출 처리</label>
+              <select id="cfgDuplicatePolicy" class="form-select" style="width:auto; padding:7px 10px; font-size:13px;">
+                <option value="overwrite">같은 번호 재제출 시 덮어쓰기</option>
+                <option value="block">1회만 허용 (재제출 차단)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div id="qrGrid" class="qr-grid"></div>
+      </section>
+
+      <!-- TAB 2: Answer Key & Grading Settings -->
+      <section id="tab-answer" class="tab-panel hidden">
+        <div class="banner banner-warning">
+          <span><strong>1~3번 듣기 문항 정답 확인:</strong> 1~3번은 학교에서 재생하는 듣기 음원에 맞춰 올바른 목적지(①~③)와 교통수단(ⓐ~ⓒ)을 직접 지정한 뒤 저장하세요.</span>
+        </div>
+
+        <div class="card">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">[1~3] 듣기 연결 정답 및 배점</h2>
+              <p class="section-desc">각 학생별로 올바른 목적지와 교통수단을 선택하세요.</p>
+            </div>
+            <span id="totalPointsBadge" class="badge badge-primary">총점 100점</span>
+          </div>
+
+          <div id="keyMatchingGrid" class="key-matching-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">[4~6] 표 보고 대화 완성 정답 및 배점</h2>
+              <p class="section-desc">인정할 여러 표현은 <code>|</code>로 구분해 입력하세요. 예: <code>Subway|the subway</code></p>
+            </div>
+          </div>
+
+          <div id="keyDialogueEditor"></div>
+        </div>
+
+        <div class="card">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">채점 기준 및 성취수준 기준</h2>
+              <p class="section-desc">부분 점수 및 영어 표기 허용 규칙을 설정합니다.</p>
+            </div>
+            <div class="toolbar-group">
+              <button type="button" id="saveAnswerConfigBtn" class="btn btn-secondary">설정 저장</button>
+              <button type="button" id="saveAndRegradeBtn" class="btn btn-primary">저장 및 전체 재채점</button>
+            </div>
+          </div>
+
+          <div class="toolbar-group" style="margin-bottom: 16px;">
+            <label class="class-chip"><input type="checkbox" id="optPartial" checked /><span>부분 점수 허용 (짝짓기 50%, 빈칸 개수 비례)</span></label>
+            <label class="class-chip"><input type="checkbox" id="optIgnoreCase" checked /><span>대소문자 무시</span></label>
+            <label class="class-chip"><input type="checkbox" id="optIgnoreSpaces" /><span>단어 사이 띄어쓰기 무시</span></label>
+            <label class="class-chip"><input type="checkbox" id="optStripPunct" checked /><span>끝 문장부호(.,!?) 무시</span></label>
+          </div>
+
+          <div class="identity-grid" style="max-width: 460px;">
+            <div class="form-field" style="margin:0;">
+              <label for="lvlHigh">성취수준 '상' 기준 (이상)</label>
+              <input type="number" id="lvlHigh" class="form-input" min="0" max="100" value="80" />
+            </div>
+            <div class="form-field" style="margin:0;">
+              <label for="lvlMid">성취수준 '중' 기준 (이상)</label>
+              <input type="number" id="lvlMid" class="form-input" min="0" max="100" value="60" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: Results & Analytics -->
+      <section id="tab-results" class="tab-panel hidden">
+        <div class="card">
+          <div class="toolbar-row">
+            <div class="toolbar-group">
+              <select id="filterClassSelect" class="form-select" style="width:auto;">
+                <option value="all">전체 반</option>
+              </select>
+              <select id="sortSelect" class="form-select" style="width:auto;">
+                <option value="num">반·번호순</option>
+                <option value="score_desc">점수 높은순</option>
+                <option value="score_asc">점수 낮은순</option>
+                <option value="recent">최근 제출순</option>
+              </select>
+              <input type="text" id="searchStudentInput" class="form-input" style="width: 140px;" placeholder="번호 검색 (예: 5)" />
+            </div>
+
+            <div class="toolbar-group">
+              <label class="class-chip">
+                <input type="checkbox" id="autoRefreshCheck" />
+                <span>15초 자동 새로고침</span>
+              </label>
+              <button type="button" id="resultsRefreshBtn" class="btn btn-secondary btn-sm">새로고침</button>
+              <button type="button" id="quickExcelBtn" class="btn btn-success btn-sm">📥 엑셀 다운로드</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- KPI Summary -->
+        <div id="kpiGrid" class="kpi-grid"></div>
+
+        <!-- Missing Student Numbers (shown when single class selected) -->
+        <div id="missingCard" class="card hidden">
+          <div class="toolbar-row">
+            <strong id="missingTitle">미응시 번호 현황</strong>
+            <span id="missingCountBadge" class="badge badge-warning">0명</span>
+          </div>
+          <div id="missingNumsWrap" class="missing-nums-wrap"></div>
+        </div>
+
+        <!-- Analytics Charts -->
+        <div class="analytics-grid">
+          <div class="card" style="margin-bottom:0;">
+            <h3 style="margin: 0 0 12px; font-size: 16px; font-weight: 800;">문항별(1~6번) 정답률</h3>
+            <div id="questionChart"></div>
+          </div>
+
+          <div class="card" style="margin-bottom:0;">
+            <h3 style="margin: 0 0 12px; font-size: 16px; font-weight: 800;">반별 평균 점수 & 성취수준 분포</h3>
+            <div id="classChart"></div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top: 16px;">
+          <div class="section-header" style="margin-bottom: 12px;">
+            <div>
+              <h3 style="margin: 0; font-size: 16px; font-weight: 800;">4~6번 세부 빈칸(12칸) 정답률 & 주요 오답</h3>
+              <p class="section-desc">어느 빈칸에서 학생들이 많이 틀렸는지 한눈에 파악할 수 있습니다.</p>
+            </div>
+            <div id="weakestBadgeWrap"></div>
+          </div>
+          <div id="blankStatGrid" class="blank-stat-grid"></div>
+        </div>
+
+        <!-- Student Results Table -->
+        <div class="card">
+          <div class="section-header" style="margin-bottom: 12px;">
+            <div>
+              <h3 style="margin: 0; font-size: 16px; font-weight: 800;">학생별 성적표</h3>
+              <p class="section-desc">행을 클릭하거나 '상세·수정' 버튼을 누르면 학생의 원문 답안을 확인하고 점수를 조정할 수 있습니다.</p>
+            </div>
+            <span id="tableCountBadge" class="badge badge-neutral">0명</span>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>학년/반</th>
+                  <th>번호</th>
+                  <th>1번</th>
+                  <th>2번</th>
+                  <th>3번</th>
+                  <th>4번</th>
+                  <th>5번</th>
+                  <th>6번</th>
+                  <th>원점수</th>
+                  <th>100점환산</th>
+                  <th>성취수준</th>
+                  <th>제출시각</th>
+                  <th>관리</th>
+                </tr>
+              </thead>
+              <tbody id="resultsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: Excel Export -->
+      <section id="tab-excel" class="tab-panel hidden">
+        <div class="card">
+          <h2 class="section-title" style="margin-bottom: 6px;">엑셀(.xlsx) 성적표 및 분석 보고서 내보내기</h2>
+          <p class="section-desc" style="margin-bottom: 18px;">
+            한 번의 클릭으로 4개 시트(<strong>성적표</strong>, <strong>반별_요약분석</strong>, <strong>문항별_정답률분석</strong>, <strong>학생별_세부답안</strong>)가 포함된 엑셀 파일을 다운로드합니다.
+          </p>
+
+          <div class="toolbar-group" style="margin-bottom: 18px;">
+            <select id="excelScopeSelect" class="form-select" style="width: auto; min-width: 180px;">
+              <option value="all">전체 반 통합 내보내기</option>
+            </select>
+            <button type="button" id="downloadExcelBtn" class="btn btn-success btn-lg">📥 엑셀(.xlsx) 다운로드</button>
+            <button type="button" id="downloadCsvBtn" class="btn btn-secondary">CSV 백업 다운로드</button>
+          </div>
+
+          <div class="analytics-grid" style="margin-bottom:0;">
+            <div class="blank-stat-item">
+              <strong>시트 1 · 성적표</strong>
+              <p class="helper-text">학년·반·번호·제출시각, 1~6번 문항별 득점, 원점수, 100점 환산 점수, 교사 조정 점수, 성취수준(상/중/하), 메모</p>
+            </div>
+            <div class="blank-stat-item">
+              <strong>시트 2 · 반별_요약분석</strong>
+              <p class="helper-text">전체 및 반별 응시 인원, 평균, 표준편차, 최고/최저점, 성취수준 인원 분포, 미응시 학생 번호 목록</p>
+            </div>
+            <div class="blank-stat-item">
+              <strong>시트 3 · 문항별_정답률분석</strong>
+              <p class="helper-text">1~6번 문항 정답률, 4~6번 12개 세부 빈칸별 정답률 및 최다 오답 Top 3</p>
+            </div>
+            <div class="blank-stat-item">
+              <strong>시트 4 · 학생별_세부답안</strong>
+              <p class="helper-text">학생이 입력한 1~3번 짝짓기 결과 및 4~6번 12개 빈칸 원문 전체</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: Settings & Guide -->
+      <section id="tab-settings" class="tab-panel hidden">
+        <div class="analytics-grid">
+          <div class="card">
+            <h3 style="margin: 0 0 12px; font-size: 16px; font-weight: 800;">Google Apps Script 서버 연결</h3>
+            <div class="form-field">
+              <label for="settingsGasUrl">웹앱 URL</label>
+              <input type="url" id="settingsGasUrl" class="form-input" placeholder="https://script.google.com/macros/s/.../exec" />
+            </div>
+            <div class="toolbar-group">
+              <button type="button" id="saveGasUrlBtn" class="btn btn-primary">URL 저장 및 연결 테스트</button>
+            </div>
+            <p id="gasTestResult" class="helper-text" style="margin-top: 10px;"></p>
+
+            <hr style="border:none; border-top:1px solid var(--border); margin: 20px 0;" />
+
+            <h3 style="margin: 0 0 12px; font-size: 16px; font-weight: 800;">교사용 PIN 변경</h3>
+            <div class="form-field">
+              <label for="newPinInput">새 PIN 번호 (4자리 이상)</label>
+              <input type="password" id="newPinInput" class="form-input" placeholder="새 PIN 입력" />
+            </div>
+            <button type="button" id="changePinBtn" class="btn btn-secondary">PIN 변경</button>
+          </div>
+
+          <div class="card">
+            <h3 style="margin: 0 0 12px; font-size: 16px; font-weight: 800;">배포 및 사용 가이드</h3>
+            <ol style="margin:0; padding-left: 18px; font-size: 14px; line-height: 1.75; color: var(--text-muted);">
+              <li>Google Drive에서 새 <strong>Google 스프레드시트</strong>를 만듭니다.</li>
+              <li>상단 메뉴 <strong>확장 프로그램 → Apps Script</strong>를 열고 프로젝트의 <code>gas/Code.gs</code> 전체 내용을 붙여넣어 저장합니다.</li>
+              <li><strong>배포 → 새 배포 → 유형: 웹 앱</strong>을 선택하고, 실행 주체를 <strong>나(본인)</strong>, 액세스 권한을 <strong>모든 사용자</strong>로 설정해 배포합니다.</li>
+              <li>생성된 웹앱 URL(<code>.../exec</code>)을 왼쪽 입력란에 붙여넣고 저장합니다.</li>
+              <li>이 폴더의 파일들(<code>index.html</code>, <code>teacher.html</code>, <code>config.js</code>, <code>css/</code>, <code>js/</code>, <code>assets/</code>)을 GitHub 저장소에 올리고 <strong>GitHub Pages</strong>를 활성화합니다.</li>
+              <li><strong>1. QR 코드 배포</strong> 탭에서 반별 QR 코드를 인쇄하거나 교실 TV에 띄워 학생들에게 배포합니다.</li>
+            </ol>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Fullscreen QR Projector Modal -->
+  <div id="qrModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="qrModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="qrModalTitle" class="modal-title">반별 QR 코드</h3>
+        <button type="button" id="closeQrModalBtn" class="btn btn-ghost btn-sm">닫기</button>
+      </div>
+      <div id="qrModalBody" class="qr-fullscreen-body"></div>
+    </div>
+  </div>
+
+  <!-- Student Detail & Score Override Modal -->
+  <div id="detailModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="detailModalTitle">
+    <div class="modal-card modal-card-lg">
+      <div class="modal-header">
+        <h3 id="detailModalTitle" class="modal-title">학생 답안 상세 및 점수 조정</h3>
+        <button type="button" id="closeDetailModalBtn" class="btn btn-ghost btn-sm">닫기</button>
+      </div>
+      <div id="detailModalBody"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.1/build/qrcode.min.js" onerror="this.onerror=null;this.src='https://unpkg.com/qrcode@1.5.1/build/qrcode.min.js'"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" onerror="this.onerror=null;this.src='https://unpkg.com/xlsx@0.18.5/dist/xlsx.full.min.js'"></script>
+  <script src="config.js"></script>
+  <script src="js/exam-data.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/teacher.js"></script>
+</body>
+</html>
