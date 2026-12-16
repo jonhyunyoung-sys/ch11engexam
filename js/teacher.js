@@ -54,6 +54,7 @@
     totalPointsBadge: document.getElementById('totalPointsBadge'),
     answerConfiguredBadge: document.getElementById('answerConfiguredBadge'),
     clearKeyMatchingBtn: document.getElementById('clearKeyMatchingBtn'),
+    clearActiveKeyStudentBtn: document.getElementById('clearActiveKeyStudentBtn'),
     keyMatchActiveBadge: document.getElementById('keyMatchActiveBadge'),
     keyMatchingBoard: document.getElementById('keyMatchingBoard'),
     keyMatchingSvg: document.getElementById('keyMatchingSvg'),
@@ -482,8 +483,80 @@
     };
   }
 
+  var KEY_DROP_HIT_PADDING = 24;
+  var KEY_DRAG_THRESHOLD = 10;
+
+  function resolveKeyStudentForPlace(placeId) {
+    if (state.keyActiveStudentId && state.draftMatchingKey['q' + state.keyActiveStudentId].place === placeId) {
+      return state.keyActiveStudentId;
+    }
+    var needTransport = ExamData.MATCHING_ITEMS.students.find(function (s) {
+      var ans = state.draftMatchingKey['q' + s.id];
+      return ans.place === placeId && !ans.transport;
+    });
+    if (needTransport) return needTransport.id;
+    var anyOwner = ExamData.MATCHING_ITEMS.students.find(function (s) {
+      return state.draftMatchingKey['q' + s.id].place === placeId;
+    });
+    if (anyOwner) return anyOwner.id;
+    return state.keyActiveStudentId || null;
+  }
+
+  function findKeyDropTarget(clientX, clientY, allowedCols) {
+    if (!els.keyMatchingBoard || !allowedCols || !allowedCols.length) return null;
+    var best = null;
+    var bestDist = Infinity;
+    els.keyMatchingBoard.querySelectorAll('.match-node').forEach(function (node) {
+      var col = node.getAttribute('data-col');
+      if (allowedCols.indexOf(col) === -1) return;
+      var r = node.getBoundingClientRect();
+      if (
+        clientX >= r.left - KEY_DROP_HIT_PADDING &&
+        clientX <= r.right + KEY_DROP_HIT_PADDING &&
+        clientY >= r.top - KEY_DROP_HIT_PADDING &&
+        clientY <= r.bottom + KEY_DROP_HIT_PADDING
+      ) {
+        var cx = (r.left + r.right) / 2;
+        var cy = (r.top + r.bottom) / 2;
+        var dist = Math.hypot(clientX - cx, clientY - cy);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = { node: node, col: col, id: node.getAttribute('data-id') };
+        }
+      }
+    });
+    return best;
+  }
+
+  function getKeyDragOriginAnchor(drag) {
+    if (drag.col === 'student') {
+      return '[data-key-anchor="student-' + drag.id + '"]';
+    }
+    if (drag.col === 'place') {
+      if (drag.hoverTarget && drag.hoverTarget.col === 'student') {
+        return '[data-key-anchor="place-left-' + drag.id + '"]';
+      }
+      return '[data-key-anchor="place-right-' + drag.id + '"]';
+    }
+    return '[data-key-anchor="transport-' + drag.id + '"]';
+  }
+
+  function getKeyDropSnapAnchor(target, drag) {
+    if (target.col === 'student') {
+      return '[data-key-anchor="student-' + target.id + '"]';
+    }
+    if (target.col === 'place') {
+      if (drag && drag.col === 'transport') {
+        return '[data-key-anchor="place-right-' + target.id + '"]';
+      }
+      return '[data-key-anchor="place-left-' + target.id + '"]';
+    }
+    return '[data-key-anchor="transport-' + target.id + '"]';
+  }
+
   function createKeyCurvePath(p1, p2) {
-    var dx = Math.abs(p2.x - p1.x) * 0.45;
+    var dir = p2.x >= p1.x ? 1 : -1;
+    var dx = Math.abs(p2.x - p1.x) * 0.45 * dir;
     return 'M ' + p1.x + ' ' + p1.y + ' C ' + (p1.x + dx) + ' ' + p1.y + ', ' + (p2.x - dx) + ' ' + p2.y + ', ' + p2.x + ' ' + p2.y;
   }
 
@@ -505,7 +578,9 @@
         var pPlaceIn = getKeyAnchorPoint('[data-key-anchor="place-left-' + ans.place + '"]');
         if (pStart && pPlaceIn) {
           var pEnd = { x: pPlaceIn.x, y: pPlaceIn.y + yOffset };
-          html += '<path d="' + createKeyCurvePath(pStart, pEnd) + '" fill="none" stroke="' + st.color + '" stroke-width="4" stroke-linecap="round" opacity="0.92" />';
+          var path1 = createKeyCurvePath(pStart, pEnd);
+          html += '<path d="' + path1 + '" fill="none" stroke="#ffffff" stroke-width="7.5" stroke-linecap="round" opacity="0.85" />';
+          html += '<path d="' + path1 + '" fill="none" stroke="' + st.color + '" stroke-width="4.5" stroke-linecap="round" opacity="0.95" />';
           html += '<circle cx="' + pEnd.x + '" cy="' + pEnd.y + '" r="4.5" fill="' + st.color + '" />';
         }
       }
@@ -516,21 +591,37 @@
         if (pPlaceOut && pTrIn) {
           var sPt = { x: pPlaceOut.x, y: pPlaceOut.y + yOffset };
           var ePt = { x: pTrIn.x, y: pTrIn.y + yOffset };
-          html += '<path d="' + createKeyCurvePath(sPt, ePt) + '" fill="none" stroke="' + st.color + '" stroke-width="4" stroke-linecap="round" opacity="0.92" />';
+          var path2 = createKeyCurvePath(sPt, ePt);
+          html += '<path d="' + path2 + '" fill="none" stroke="#ffffff" stroke-width="7.5" stroke-linecap="round" opacity="0.85" />';
+          html += '<path d="' + path2 + '" fill="none" stroke="' + st.color + '" stroke-width="4.5" stroke-linecap="round" opacity="0.95" />';
           html += '<circle cx="' + ePt.x + '" cy="' + ePt.y + '" r="4.5" fill="' + st.color + '" />';
         }
       }
     });
 
-    if (state.keyDrag && state.keyDrag.currentX !== undefined) {
-      var dragColor = getKeyStudentColor(state.keyDrag.studentId);
-      html +=
-        '<path d="' +
-        createKeyCurvePath(
-          { x: state.keyDrag.startX, y: state.keyDrag.startY },
-          { x: state.keyDrag.currentX, y: state.keyDrag.currentY }
-        ) +
-        '" fill="none" stroke="' + dragColor + '" stroke-width="3.5" stroke-dasharray="6 5" stroke-linecap="round" />';
+    if (state.keyDrag && state.keyDrag.isDragging && state.keyDrag.currentX !== undefined) {
+      var dragColor = '#2563eb';
+      if (state.keyDrag.col === 'student') {
+        dragColor = getKeyStudentColor(state.keyDrag.id);
+      } else if (state.keyDrag.hoverTarget && state.keyDrag.hoverTarget.col === 'student') {
+        dragColor = getKeyStudentColor(state.keyDrag.hoverTarget.id);
+      } else if (state.keyDrag.col === 'place') {
+        var placeOwner = resolveKeyStudentForPlace(state.keyDrag.id);
+        if (placeOwner) dragColor = getKeyStudentColor(placeOwner);
+      } else if (state.keyDrag.col === 'transport' && state.keyDrag.hoverTarget && state.keyDrag.hoverTarget.col === 'place') {
+        var trPlaceOwner = resolveKeyStudentForPlace(state.keyDrag.hoverTarget.id);
+        if (trPlaceOwner) dragColor = getKeyStudentColor(trPlaceOwner);
+      }
+
+      var fromPt = getKeyAnchorPoint(getKeyDragOriginAnchor(state.keyDrag)) || { x: state.keyDrag.startX, y: state.keyDrag.startY };
+      var toPt = { x: state.keyDrag.currentX, y: state.keyDrag.currentY };
+      if (state.keyDrag.hoverTarget) {
+        toPt = getKeyAnchorPoint(getKeyDropSnapAnchor(state.keyDrag.hoverTarget, state.keyDrag)) || toPt;
+      }
+      html += '<path d="' + createKeyCurvePath(fromPt, toPt) + '" fill="none" stroke="' + dragColor + '" stroke-width="4" stroke-dasharray="7 5" stroke-linecap="round" />';
+      if (state.keyDrag.hoverTarget) {
+        html += '<circle cx="' + toPt.x + '" cy="' + toPt.y + '" r="7" fill="' + dragColor + '" stroke="#ffffff" stroke-width="2" />';
+      }
     }
 
     svg.innerHTML = html;
@@ -539,15 +630,42 @@
   function updateAnswerKeyMatchingVisuals() {
     if (!els.keyMatchingBoard) return;
     if (state.keyActiveStudentId) {
-      els.keyMatchActiveBadge.textContent = state.keyActiveStudentId + '번 학생 정답 연결 중';
+      var curAns = state.draftMatchingKey['q' + state.keyActiveStudentId] || { place: '', transport: '' };
+      if (!curAns.place) {
+        els.keyMatchActiveBadge.textContent = state.keyActiveStudentId + '번 학생 · 목적지(①~③) 선택';
+      } else if (!curAns.transport) {
+        els.keyMatchActiveBadge.textContent = state.keyActiveStudentId + '번 학생 · 교통수단(ⓐ~ⓒ) 선택';
+      } else {
+        els.keyMatchActiveBadge.textContent = state.keyActiveStudentId + '번 학생 · 정답 연결 완료 (변경 가능)';
+      }
       els.keyMatchActiveBadge.className = 'badge badge-primary';
+      if (els.clearActiveKeyStudentBtn) {
+        if (curAns.place || curAns.transport) {
+          els.clearActiveKeyStudentBtn.textContent = state.keyActiveStudentId + '번 지우기';
+          els.clearActiveKeyStudentBtn.classList.remove('hidden');
+        } else {
+          els.clearActiveKeyStudentBtn.classList.add('hidden');
+        }
+      }
     } else {
-      els.keyMatchActiveBadge.textContent = '학생(1·2·3)을 선택해 연결하세요';
+      els.keyMatchActiveBadge.textContent = '학생(1·2·3)을 선택하거나 끌어서 연결하세요';
       els.keyMatchActiveBadge.className = 'badge badge-neutral';
+      if (els.clearActiveKeyStudentBtn) {
+        els.clearActiveKeyStudentBtn.classList.add('hidden');
+      }
     }
 
+    var activeDrag = state.keyDrag && state.keyDrag.isDragging ? state.keyDrag : null;
     els.keyMatchingBoard.querySelectorAll('.match-node').forEach(function (node) {
-      node.classList.remove('is-active', 'is-connected-1', 'is-connected-2', 'is-connected-3');
+      node.classList.remove(
+        'is-active',
+        'is-connected-1',
+        'is-connected-2',
+        'is-connected-3',
+        'is-drag-source',
+        'is-valid-drop',
+        'is-drop-target'
+      );
       var col = node.getAttribute('data-col');
       var id = node.getAttribute('data-id');
       if (col === 'student' && state.keyActiveStudentId === id) {
@@ -559,6 +677,17 @@
         (state.draftMatchingKey['q' + id].place || state.draftMatchingKey['q' + id].transport)
       ) {
         node.classList.add('is-connected-' + id);
+      }
+      if (activeDrag) {
+        if (node === activeDrag.sourceNode) {
+          node.classList.add('is-drag-source');
+        }
+        if (activeDrag.allowedCols.indexOf(col) !== -1) {
+          node.classList.add('is-valid-drop');
+        }
+        if (activeDrag.hoverTarget && activeDrag.hoverTarget.node === node) {
+          node.classList.add('is-drop-target');
+        }
       }
     });
 
@@ -577,7 +706,7 @@
     drawAnswerKeyLines();
   }
 
-  function handleKeyNodeClick(col, id) {
+  function handleKeyNodeTap(col, id) {
     if (col === 'student') {
       state.keyActiveStudentId = state.keyActiveStudentId === id ? null : id;
       updateAnswerKeyMatchingVisuals();
@@ -585,55 +714,46 @@
     }
 
     if (col === 'place') {
-      if (!state.keyActiveStudentId) {
-        var firstEmpty = ExamData.MATCHING_ITEMS.students.find(function (s) {
-          return !state.draftMatchingKey['q' + s.id].place;
-        });
-        if (firstEmpty) {
-          state.keyActiveStudentId = firstEmpty.id;
-        } else {
-          showToast('먼저 왼쪽에서 연결할 학생 번호(1·2·3)를 선택하세요.', 'error');
-          return;
-        }
+      if (state.keyActiveStudentId) {
+        state.draftMatchingKey['q' + state.keyActiveStudentId].place = id;
+        updateAnswerKeyMatchingVisuals();
+        return;
       }
-      var pk = 'q' + state.keyActiveStudentId;
-      state.draftMatchingKey[pk].place = state.draftMatchingKey[pk].place === id ? '' : id;
-      updateAnswerKeyMatchingVisuals();
+      var owner = resolveKeyStudentForPlace(id);
+      if (owner) {
+        state.keyActiveStudentId = owner;
+        updateAnswerKeyMatchingVisuals();
+        return;
+      }
+      showToast('먼저 왼쪽에서 연결할 학생 번호(1·2·3)를 누르거나, 학생 그림에서 끌어서 연결하세요.');
       return;
     }
 
     if (col === 'transport') {
       if (!state.keyActiveStudentId) {
-        var firstNeedTr = ExamData.MATCHING_ITEMS.students.find(function (s) {
-          return state.draftMatchingKey['q' + s.id].place && !state.draftMatchingKey['q' + s.id].transport;
-        });
-        if (firstNeedTr) {
-          state.keyActiveStudentId = firstNeedTr.id;
-        } else {
-          showToast('먼저 왼쪽에서 학생 번호(1·2·3)를 선택하세요.', 'error');
-          return;
-        }
+        showToast('먼저 왼쪽에서 학생 번호(1·2·3)를 선택하세요.');
+        return;
       }
       var qk = 'q' + state.keyActiveStudentId;
-      state.draftMatchingKey[qk].transport = state.draftMatchingKey[qk].transport === id ? '' : id;
-      if (state.draftMatchingKey[qk].place && state.draftMatchingKey[qk].transport) {
-        var nextEmpty = ExamData.MATCHING_ITEMS.students.find(function (s) {
-          return !state.draftMatchingKey['q' + s.id].place || !state.draftMatchingKey['q' + s.id].transport;
-        });
-        state.keyActiveStudentId = nextEmpty ? nextEmpty.id : null;
+      if (!state.draftMatchingKey[qk].place) {
+        showToast('먼저 가운데 목적지(①~③)를 선택해 주세요.');
+        return;
       }
+      state.draftMatchingKey[qk].transport = id;
+      state.keyActiveStudentId = null;
       updateAnswerKeyMatchingVisuals();
     }
   }
 
   function initAnswerKeyMatchingInteractions() {
     if (!els.keyMatchingBoard) return;
+    var lastPointerUpTime = 0;
 
     els.keyMatchingBoard.addEventListener('click', function (e) {
-      if (state.keyDrag && state.keyDrag.moved) return;
+      if (Date.now() - lastPointerUpTime < 400) return;
       var node = e.target.closest('.match-node');
       if (!node) return;
-      handleKeyNodeClick(node.getAttribute('data-col'), node.getAttribute('data-id'));
+      handleKeyNodeTap(node.getAttribute('data-col'), node.getAttribute('data-id'));
     });
 
     els.keyMatchingBoard.addEventListener('keydown', function (e) {
@@ -641,77 +761,130 @@
       var node = e.target.closest('.match-node');
       if (!node) return;
       e.preventDefault();
-      handleKeyNodeClick(node.getAttribute('data-col'), node.getAttribute('data-id'));
+      handleKeyNodeTap(node.getAttribute('data-col'), node.getAttribute('data-id'));
     });
 
     els.keyMatchingBoard.addEventListener('pointerdown', function (e) {
-      var dot = e.target.closest('.anchor-dot');
-      if (!dot) return;
-      var col = dot.getAttribute('data-col');
-      var id = dot.getAttribute('data-id');
-      var studentId = null;
-      var stage = null;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (state.keyDrag) return;
+      var node = e.target.closest('.match-node');
+      if (!node) return;
 
+      var col = node.getAttribute('data-col');
+      var id = node.getAttribute('data-id');
+      var allowedCols = [];
       if (col === 'student') {
-        studentId = id;
-        stage = 'place';
-      } else if (col === 'place' && dot.classList.contains('anchor-dot-right')) {
-        if (state.keyActiveStudentId && state.draftMatchingKey['q' + state.keyActiveStudentId].place === id) {
-          studentId = state.keyActiveStudentId;
-        } else {
-          var owner = ExamData.MATCHING_ITEMS.students.find(function (s) {
-            return state.draftMatchingKey['q' + s.id].place === id;
-          });
-          studentId = owner ? owner.id : state.keyActiveStudentId;
-        }
-        stage = 'transport';
+        allowedCols = state.draftMatchingKey['q' + id].place ? ['place', 'transport'] : ['place'];
+      } else if (col === 'place') {
+        allowedCols = ['transport', 'student'];
+      } else if (col === 'transport') {
+        allowedCols = ['place'];
+      } else {
+        return;
       }
 
-      if (!studentId) return;
       e.preventDefault();
-      state.keyActiveStudentId = studentId;
       var boardRect = els.keyMatchingBoard.getBoundingClientRect();
-      var dotRect = dot.getBoundingClientRect();
       state.keyDrag = {
-        studentId: studentId,
-        stage: stage,
-        startX: dotRect.left - boardRect.left + dotRect.width / 2,
-        startY: dotRect.top - boardRect.top + dotRect.height / 2,
+        pointerId: e.pointerId,
+        sourceNode: node,
+        col: col,
+        id: id,
+        allowedCols: allowedCols,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startX: e.clientX - boardRect.left,
+        startY: e.clientY - boardRect.top,
         currentX: e.clientX - boardRect.left,
         currentY: e.clientY - boardRect.top,
-        moved: false
+        isDragging: false,
+        hoverTarget: null
       };
-      if (dot.setPointerCapture) {
-        try { dot.setPointerCapture(e.pointerId); } catch (_) {}
+
+      if (node.setPointerCapture) {
+        try { node.setPointerCapture(e.pointerId); } catch (_) {}
       }
-      updateAnswerKeyMatchingVisuals();
     });
 
     window.addEventListener('pointermove', function (e) {
-      if (!state.keyDrag) return;
+      if (!state.keyDrag || e.pointerId !== state.keyDrag.pointerId) return;
+      var dist = Math.hypot(e.clientX - state.keyDrag.startClientX, e.clientY - state.keyDrag.startClientY);
+      if (!state.keyDrag.isDragging && dist < KEY_DRAG_THRESHOLD) {
+        return;
+      }
+      state.keyDrag.isDragging = true;
       var boardRect = els.keyMatchingBoard.getBoundingClientRect();
       state.keyDrag.currentX = e.clientX - boardRect.left;
       state.keyDrag.currentY = e.clientY - boardRect.top;
-      state.keyDrag.moved = true;
-      drawAnswerKeyLines();
+      state.keyDrag.hoverTarget = findKeyDropTarget(e.clientX, e.clientY, state.keyDrag.allowedCols);
+      updateAnswerKeyMatchingVisuals();
     });
 
-    window.addEventListener('pointerup', function (e) {
-      if (!state.keyDrag) return;
+    function finishKeyPointerDrag(e, cancelled) {
+      if (!state.keyDrag || e.pointerId !== state.keyDrag.pointerId) return;
       var dragInfo = state.keyDrag;
       state.keyDrag = null;
-      var targetEl = document.elementFromPoint(e.clientX, e.clientY);
-      var targetNode = targetEl ? targetEl.closest('#keyMatchingBoard .match-node') : null;
-      if (targetNode) {
-        var tCol = targetNode.getAttribute('data-col');
-        var tId = targetNode.getAttribute('data-id');
-        if (dragInfo.stage === 'place' && tCol === 'place') {
-          state.draftMatchingKey['q' + dragInfo.studentId].place = tId;
-        } else if (dragInfo.stage === 'transport' && tCol === 'transport') {
-          state.draftMatchingKey['q' + dragInfo.studentId].transport = tId;
+      lastPointerUpTime = Date.now();
+
+      if (cancelled) {
+        updateAnswerKeyMatchingVisuals();
+        return;
+      }
+
+      if (!dragInfo.isDragging) {
+        handleKeyNodeTap(dragInfo.col, dragInfo.id);
+        return;
+      }
+
+      var target = findKeyDropTarget(e.clientX, e.clientY, dragInfo.allowedCols) || dragInfo.hoverTarget;
+      if (target) {
+        if (dragInfo.col === 'student' && target.col === 'place') {
+          state.draftMatchingKey['q' + dragInfo.id].place = target.id;
+          state.keyActiveStudentId = dragInfo.id;
+        } else if (dragInfo.col === 'student' && target.col === 'transport') {
+          if (state.draftMatchingKey['q' + dragInfo.id].place) {
+            state.draftMatchingKey['q' + dragInfo.id].transport = target.id;
+            state.keyActiveStudentId = null;
+          } else {
+            state.keyActiveStudentId = dragInfo.id;
+            showToast('먼저 가운데 목적지(①~③)에 연결해 주세요.');
+          }
+        } else if (dragInfo.col === 'place' && target.col === 'student') {
+          state.draftMatchingKey['q' + target.id].place = dragInfo.id;
+          state.keyActiveStudentId = target.id;
+        } else if (dragInfo.col === 'place' && target.col === 'transport') {
+          var sidFromPlace = resolveKeyStudentForPlace(dragInfo.id);
+          if (sidFromPlace) {
+            if (!state.draftMatchingKey['q' + sidFromPlace].place) {
+              state.draftMatchingKey['q' + sidFromPlace].place = dragInfo.id;
+            }
+            state.draftMatchingKey['q' + sidFromPlace].transport = target.id;
+            state.keyActiveStudentId = null;
+          } else {
+            showToast('먼저 왼쪽 학생(1~3)과 이 목적지를 연결해 주세요.');
+          }
+        } else if (dragInfo.col === 'transport' && target.col === 'place') {
+          var sidFromTr = resolveKeyStudentForPlace(target.id);
+          if (sidFromTr) {
+            if (!state.draftMatchingKey['q' + sidFromTr].place) {
+              state.draftMatchingKey['q' + sidFromTr].place = target.id;
+            }
+            state.draftMatchingKey['q' + sidFromTr].transport = dragInfo.id;
+            state.keyActiveStudentId = null;
+          } else {
+            showToast('먼저 왼쪽 학생(1~3)과 해당 목적지를 연결해 주세요.');
+          }
         }
       }
       updateAnswerKeyMatchingVisuals();
+    }
+
+    window.addEventListener('pointerup', function (e) {
+      finishKeyPointerDrag(e, false);
+    });
+
+    window.addEventListener('pointercancel', function (e) {
+      finishKeyPointerDrag(e, true);
     });
 
     if (typeof ResizeObserver === 'function') {
@@ -719,6 +892,14 @@
       ro.observe(els.keyMatchingBoard);
     }
     window.addEventListener('resize', drawAnswerKeyLines);
+
+    if (els.clearActiveKeyStudentBtn) {
+      els.clearActiveKeyStudentBtn.addEventListener('click', function () {
+        if (!state.keyActiveStudentId) return;
+        state.draftMatchingKey['q' + state.keyActiveStudentId] = { place: '', transport: '' };
+        updateAnswerKeyMatchingVisuals();
+      });
+    }
 
     if (els.clearKeyMatchingBtn) {
       els.clearKeyMatchingBtn.addEventListener('click', function () {
@@ -755,7 +936,7 @@
         return (
           '<div class="match-node" data-col="student" data-id="' + st.id + '" id="key-node-student-' + st.id + '" tabindex="0" role="button" aria-label="' + escapeHtml(st.name) + '">' +
             '<span class="match-num-badge">' + st.label + '</span>' +
-            '<img class="match-thumb" src="' + st.img + '" alt="' + escapeHtml(st.name) + '" />' +
+            '<img class="match-thumb" draggable="false" src="' + st.img + '" alt="' + escapeHtml(st.name) + '" />' +
             '<span class="anchor-dot anchor-dot-right" data-key-anchor="student-' + st.id + '" data-col="student" data-id="' + st.id + '"></span>' +
           '</div>'
         );
@@ -768,7 +949,7 @@
           '<div class="match-node" data-col="place" data-id="' + pl.id + '" id="key-node-place-' + pl.id + '" tabindex="0" role="button" aria-label="목적지 ' + pl.symbol + ' ' + escapeHtml(pl.name) + '">' +
             '<span class="anchor-dot anchor-dot-left" data-key-anchor="place-left-' + pl.id + '" data-col="place" data-id="' + pl.id + '"></span>' +
             '<span class="match-num-badge">' + pl.symbol + '</span>' +
-            '<img class="match-thumb" src="' + pl.img + '" alt="' + escapeHtml(pl.name) + '" />' +
+            '<img class="match-thumb" draggable="false" src="' + pl.img + '" alt="' + escapeHtml(pl.name) + '" />' +
             '<span class="anchor-dot anchor-dot-right" data-key-anchor="place-right-' + pl.id + '" data-col="place" data-id="' + pl.id + '"></span>' +
           '</div>'
         );
@@ -781,7 +962,7 @@
           '<div class="match-node" data-col="transport" data-id="' + tr.id + '" id="key-node-transport-' + tr.id + '" tabindex="0" role="button" aria-label="교통수단 ' + tr.symbol + ' ' + escapeHtml(tr.name) + '">' +
             '<span class="anchor-dot anchor-dot-left" data-key-anchor="transport-' + tr.id + '" data-col="transport" data-id="' + tr.id + '"></span>' +
             '<span class="match-num-badge">' + tr.symbol + '</span>' +
-            '<img class="match-thumb" src="' + tr.img + '" alt="' + escapeHtml(tr.name) + '" />' +
+            '<img class="match-thumb" draggable="false" src="' + tr.img + '" alt="' + escapeHtml(tr.name) + '" />' +
           '</div>'
         );
       })
