@@ -105,7 +105,7 @@
   var DEFAULT_CONFIG = {
     examOpen: true,
     showScoreToStudent: false,
-    duplicatePolicy: 'overwrite',
+    duplicatePolicy: 'append',
     answerKeyConfigured: false,
     defaultGrade: 6,
     classes: [1, 2, 3, 4, 5, 6],
@@ -155,7 +155,7 @@
     if (typeof partial.examOpen === 'boolean') base.examOpen = partial.examOpen;
     if (typeof partial.showScoreToStudent === 'boolean') base.showScoreToStudent = partial.showScoreToStudent;
     if (typeof partial.answerKeyConfigured === 'boolean') base.answerKeyConfigured = partial.answerKeyConfigured;
-    if (partial.duplicatePolicy === 'block' || partial.duplicatePolicy === 'overwrite') {
+    if (partial.duplicatePolicy === 'block' || partial.duplicatePolicy === 'overwrite' || partial.duplicatePolicy === 'append') {
       base.duplicatePolicy = partial.duplicatePolicy;
     }
     if (partial.defaultGrade) base.defaultGrade = Number(partial.defaultGrade) || 6;
@@ -615,6 +615,57 @@
     return items;
   }
 
+  function getExamDate(sub) {
+    if (sub && sub.exam_date) return String(sub.exam_date).slice(0, 10);
+    return sub && sub.submitted_at ? String(sub.submitted_at).slice(0, 10) : '';
+  }
+
+  function getAttemptNum(sub) {
+    var n = Number(sub && sub.attempt_num);
+    return Number.isFinite(n) && n >= 1 ? n : 1;
+  }
+
+  function filterSubmissionsByDateAndAttempt(submissions, config, options) {
+    var opts = options || {};
+    var cls = opts.classNum;
+    var examDate = opts.examDate;
+    var attemptMode = opts.attemptMode || 'all';
+    var list = (Array.isArray(submissions) ? submissions : []).filter(function (s) {
+      if (cls && cls !== 'all' && Number(s.class_num) !== Number(cls)) return false;
+      if (examDate && examDate !== 'all' && getExamDate(s) !== String(examDate)) return false;
+      return true;
+    });
+
+    if (attemptMode === 'all') return list;
+
+    var grouped = {};
+    list.forEach(function (s) {
+      var key = Number(s.grade) + '-' + Number(s.class_num) + '-' + Number(s.student_num);
+      var prev = grouped[key];
+      if (!prev) {
+        grouped[key] = s;
+        return;
+      }
+      if (attemptMode === 'latest') {
+        var cmp = String(s.submitted_at || '').localeCompare(String(prev.submitted_at || ''));
+        if (cmp > 0 || (cmp === 0 && getAttemptNum(s) > getAttemptNum(prev))) {
+          grouped[key] = s;
+        }
+      } else if (attemptMode === 'best') {
+        var sScore = getEffectiveScore100(s);
+        var pScore = getEffectiveScore100(prev);
+        if (
+          sScore > pScore ||
+          (sScore === pScore && String(s.submitted_at || '').localeCompare(String(prev.submitted_at || '')) > 0)
+        ) {
+          grouped[key] = s;
+        }
+      }
+    });
+
+    return Object.keys(grouped).map(function (k) { return grouped[k]; });
+  }
+
   function computeAnalytics(submissions, config, filterClass) {
     var cfg = mergeConfig(config);
     var allSubs = Array.isArray(submissions) ? submissions : [];
@@ -622,6 +673,12 @@
       filterClass && filterClass !== 'all'
         ? allSubs.filter(function (s) { return Number(s.class_num) === Number(filterClass); })
         : allSubs.slice();
+
+    var uniqueStudents = {};
+    filtered.forEach(function (s) {
+      uniqueStudents[Number(s.grade) + '-' + Number(s.class_num) + '-' + Number(s.student_num)] = true;
+    });
+    var uniqueStudentCount = Object.keys(uniqueStudents).length;
 
     var scores = filtered.map(function (s) { return getEffectiveScore100(s); });
     var count = scores.length;
@@ -801,6 +858,7 @@
 
     return {
       count: count,
+      uniqueStudentCount: uniqueStudentCount,
       avg: avg,
       sd: sd,
       min: min,
@@ -820,7 +878,10 @@
     var subs = (Array.isArray(submissions) ? submissions : []).slice().sort(function (a, b) {
       if (Number(a.grade) !== Number(b.grade)) return Number(a.grade) - Number(b.grade);
       if (Number(a.class_num) !== Number(b.class_num)) return Number(a.class_num) - Number(b.class_num);
-      return Number(a.student_num) - Number(b.student_num);
+      if (Number(a.student_num) !== Number(b.student_num)) return Number(a.student_num) - Number(b.student_num);
+      var tCmp = String(a.submitted_at || '').localeCompare(String(b.submitted_at || ''));
+      if (tCmp !== 0) return tCmp;
+      return getAttemptNum(a) - getAttemptNum(b);
     });
 
     var analyticsAll = computeAnalytics(subs, cfg, 'all');
@@ -830,6 +891,8 @@
       '학년',
       '반',
       '번호',
+      '응시회차',
+      '시험날짜',
       '제출시각',
       '1번(' + cfg.points.q1 + ')',
       '2번(' + cfg.points.q2 + ')',
@@ -853,6 +916,8 @@
         Number(s.grade),
         Number(s.class_num),
         Number(s.student_num),
+        getAttemptNum(s) + '차',
+        getExamDate(s),
         s.submitted_at || '',
         g.questions.q1.score,
         g.questions.q2.score,
@@ -951,6 +1016,9 @@
       '학년',
       '반',
       '번호',
+      '응시회차',
+      '시험날짜',
+      '제출시각',
       '1번(목적지/교통)',
       '2번(목적지/교통)',
       '3번(목적지/교통)'
@@ -967,6 +1035,9 @@
         Number(s.grade),
         Number(s.class_num),
         Number(s.student_num),
+        getAttemptNum(s) + '차',
+        getExamDate(s),
+        s.submitted_at || '',
         getPlaceLabel(ans.q1.place) + ' / ' + getTransportLabel(ans.q1.transport),
         getPlaceLabel(ans.q2.place) + ' / ' + getTransportLabel(ans.q2.transport),
         getPlaceLabel(ans.q3.place) + ' / ' + getTransportLabel(ans.q3.transport)
@@ -1002,8 +1073,9 @@
       { class_num: 2, student_num: 5, q1: ['1', 'a'], q2: ['2', 'b'], q3: ['3', 'c'], q4: ['Bus', 'market', 'in front of'], q5: ['Subway', 'get', 'off', 'park', 'in front of'], q6: ['Bus', 'hospital', 'behind', 'and'] },
       { class_num: 2, student_num: 6, q1: ['3', 'c'], q2: ['2', 'b'], q3: ['1', 'a'], q4: ['train', 'market', 'behind'], q5: ['Subway', 'take', 'off', 'school', 'next to'], q6: ['Bus', 'school', 'between', 'or'] },
       { class_num: 2, student_num: 8, q1: ['1', 'a'], q2: ['2', 'b'], q3: ['3', 'c'], q4: ['Bus', 'market', 'behind'], q5: ['Subway', 'get', 'off', 'school', 'in front of'], q6: ['Bus', 'hospital', 'between', 'and'] },
-      // 3반 (6명)
-      { class_num: 3, student_num: 1, q1: ['1', 'a'], q2: ['2', 'b'], q3: ['3', 'c'], q4: ['Bus', 'market', 'behind'], q5: ['Subway', 'get', 'off', 'school', 'in front of'], q6: ['Bus', 'hospital', 'between', 'and'] },
+      // 3반 (1차 2026-12-15 + 2차 2026-12-16 재응시 포함)
+      { class_num: 3, student_num: 1, exam_date: '2026-12-15', submitted_at: '2026-12-15 09:40:00', attempt_num: 1, q1: ['1', 'b'], q2: ['2', 'a'], q3: ['3', 'c'], q4: ['Bus', 'market', 'next to'], q5: ['Subway', 'get', 'off', 'school', 'in front of'], q6: ['Bus', 'hospital', 'between', 'and'] },
+      { class_num: 3, student_num: 1, exam_date: '2026-12-16', submitted_at: '2026-12-16 10:22:00', attempt_num: 2, q1: ['1', 'a'], q2: ['2', 'b'], q3: ['3', 'c'], q4: ['Bus', 'market', 'behind'], q5: ['Subway', 'get', 'off', 'school', 'in front of'], q6: ['Bus', 'hospital', 'between', 'and'] },
       { class_num: 3, student_num: 2, q1: ['1', 'a'], q2: ['2', 'c'], q3: ['3', 'b'], q4: ['bus', 'market', 'behind'], q5: ['subway', 'get', 'off', 'school', 'in front of'], q6: ['bus', 'hsptal', 'between', 'and'] },
       { class_num: 3, student_num: 4, q1: ['1', 'a'], q2: ['2', 'b'], q3: ['3', 'c'], q4: ['Bus', 'market', 'behind'], q5: ['Subway', 'get', 'off', 'school', 'in front'], q6: ['Bus', 'hospital', 'between', 'to'] },
       { class_num: 3, student_num: 5, q1: ['2', 'b'], q2: ['1', 'a'], q3: ['3', 'c'], q4: ['Bus', 'bank', 'behind'], q5: ['Subway', 'get', 'off', 'school', 'in front of'], q6: ['Bus', 'hospital', 'between', 'and'] },
@@ -1021,9 +1093,13 @@
         q6: item.q6
       };
       var g = gradeSubmission(answers, cfg, {});
+      var submittedAt = item.submitted_at || ('2026-12-16 10:' + String(10 + idx).padStart(2, '0') + ':00');
+      var examDate = item.exam_date || submittedAt.slice(0, 10);
       return {
         submission_id: 'demo-' + (idx + 1),
-        submitted_at: '2026-12-16 10:' + String(10 + idx).padStart(2, '0') + ':00',
+        submitted_at: submittedAt,
+        exam_date: examDate,
+        attempt_num: item.attempt_num || 1,
         grade: cfg.defaultGrade,
         class_num: item.class_num,
         student_num: item.student_num,
@@ -1062,6 +1138,9 @@
     collectAutoTypoAccepted: collectAutoTypoAccepted,
     getEffectiveScore100: getEffectiveScore100,
     getEffectiveLevel: getEffectiveLevel,
+    getExamDate: getExamDate,
+    getAttemptNum: getAttemptNum,
+    filterSubmissionsByDateAndAttempt: filterSubmissionsByDateAndAttempt,
     getPlaceLabel: getPlaceLabel,
     getTransportLabel: getTransportLabel,
     computeAnalytics: computeAnalytics,

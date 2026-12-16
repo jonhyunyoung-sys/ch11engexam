@@ -133,7 +133,8 @@
             <div class="toolbar-group">
               <label for="cfgDuplicatePolicy" style="font-size:13px; font-weight:700; color:var(--text-muted);">중복 제출 처리</label>
               <select id="cfgDuplicatePolicy" class="form-select" style="width:auto; padding:7px 10px; font-size:13px;">
-                <option value="overwrite">같은 번호 재제출 시 덮어쓰기</option>
+                <option value="append">모두 기록 (날짜·시각별 응시 이력 누적 · 권장)</option>
+                <option value="overwrite">최신 답안 덮어쓰기 (이력 시트 별도 보관)</option>
                 <option value="block">1회만 허용 (재제출 차단)</option>
               </select>
             </div>
@@ -260,13 +261,21 @@
               <select id="filterClassSelect" class="form-select" style="width:auto;">
                 <option value="all">전체 반</option>
               </select>
+              <select id="filterDateSelect" class="form-select" style="width:auto;">
+                <option value="all">전체 날짜</option>
+              </select>
+              <select id="attemptViewSelect" class="form-select" style="width:auto;">
+                <option value="all">전체 응시 기록 (회차별)</option>
+                <option value="latest">학생별 최신 응시만</option>
+                <option value="best">학생별 최고 점수만</option>
+              </select>
               <select id="sortSelect" class="form-select" style="width:auto;">
                 <option value="num">반·번호순</option>
                 <option value="score_desc">점수 높은순</option>
                 <option value="score_asc">점수 낮은순</option>
                 <option value="recent">최근 제출순</option>
               </select>
-              <input type="text" id="searchStudentInput" class="form-input" style="width: 140px;" placeholder="번호 검색 (예: 5)" />
+              <input type="text" id="searchStudentInput" class="form-input" style="width: 130px;" placeholder="번호 검색 (예: 5)" />
             </div>
 
             <div class="toolbar-group">
@@ -347,6 +356,7 @@
                 <tr>
                   <th>학년/반</th>
                   <th>번호</th>
+                  <th>회차</th>
                   <th>1번</th>
                   <th>2번</th>
                   <th>3번</th>
@@ -356,7 +366,7 @@
                   <th>원점수</th>
                   <th>100점환산</th>
                   <th>성취수준</th>
-                  <th>제출시각</th>
+                  <th>시험일·시각</th>
                   <th>관리</th>
                 </tr>
               </thead>
@@ -375,8 +385,16 @@
           </p>
 
           <div class="toolbar-group" style="margin-bottom: 18px;">
-            <select id="excelScopeSelect" class="form-select" style="width: auto; min-width: 180px;">
+            <select id="excelScopeSelect" class="form-select" style="width: auto; min-width: 170px;">
               <option value="all">전체 반 통합 내보내기</option>
+            </select>
+            <select id="excelDateSelect" class="form-select" style="width: auto; min-width: 140px;">
+              <option value="all">전체 날짜</option>
+            </select>
+            <select id="excelAttemptSelect" class="form-select" style="width: auto; min-width: 165px;">
+              <option value="all">전체 응시 기록</option>
+              <option value="latest">학생별 최신 응시만</option>
+              <option value="best">학생별 최고 점수만</option>
             </select>
             <button type="button" id="downloadExcelBtn" class="btn btn-success btn-lg">📥 엑셀(.xlsx) 다운로드</button>
             <button type="button" id="downloadCsvBtn" class="btn btn-secondary">CSV 백업 다운로드</button>

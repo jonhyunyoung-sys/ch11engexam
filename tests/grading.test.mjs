@@ -216,3 +216,38 @@ test('typoMaxDistance and typoCreditRatio auto-grade keyboard typos accurately',
   assert.equal(d2.pendingTypoCount, 0);
   assert.equal(d2.score100, 100);
 });
+
+test('date and attempt filtering tracks multiple attempts and Excel includes date/attempt columns', () => {
+  assert.equal(ExamData.DEFAULT_CONFIG.duplicatePolicy, 'append');
+  const demo = ExamData.createDemoSubmissions(ExamData.DEFAULT_CONFIG);
+  assert.equal(demo.length, 19);
+
+  const dec15 = ExamData.filterSubmissionsByDateAndAttempt(demo, ExamData.DEFAULT_CONFIG, {
+    classNum: 'all',
+    examDate: '2026-12-15',
+    attemptMode: 'all'
+  });
+  assert.equal(dec15.length, 1);
+  assert.equal(dec15[0].attempt_num, 1);
+
+  const latestAll = ExamData.filterSubmissionsByDateAndAttempt(demo, ExamData.DEFAULT_CONFIG, {
+    classNum: 'all',
+    examDate: 'all',
+    attemptMode: 'latest'
+  });
+  assert.equal(latestAll.length, 18);
+
+  const bestC3 = ExamData.filterSubmissionsByDateAndAttempt(demo, ExamData.DEFAULT_CONFIG, {
+    classNum: 3,
+    examDate: 'all',
+    attemptMode: 'best'
+  });
+  const c3s1 = bestC3.find((s) => s.student_num === 1);
+  assert.equal(c3s1.attempt_num, 2);
+
+  const sheets = ExamData.buildExcelSheetsData(demo, ExamData.DEFAULT_CONFIG, '전체 반');
+  assert.ok(sheets['성적표'][0].includes('응시회차'));
+  assert.ok(sheets['성적표'][0].includes('시험날짜'));
+  assert.ok(sheets['학생별_세부답안'][0].includes('응시회차'));
+  assert.ok(sheets['학생별_세부답안'][0].includes('시험날짜'));
+});

@@ -74,6 +74,8 @@
     saveAndRegradeBtn: document.getElementById('saveAndRegradeBtn'),
 
     filterClassSelect: document.getElementById('filterClassSelect'),
+    filterDateSelect: document.getElementById('filterDateSelect'),
+    attemptViewSelect: document.getElementById('attemptViewSelect'),
     sortSelect: document.getElementById('sortSelect'),
     searchStudentInput: document.getElementById('searchStudentInput'),
     autoRefreshCheck: document.getElementById('autoRefreshCheck'),
@@ -96,6 +98,8 @@
     resultsTableBody: document.getElementById('resultsTableBody'),
 
     excelScopeSelect: document.getElementById('excelScopeSelect'),
+    excelDateSelect: document.getElementById('excelDateSelect'),
+    excelAttemptSelect: document.getElementById('excelAttemptSelect'),
     downloadExcelBtn: document.getElementById('downloadExcelBtn'),
     downloadCsvBtn: document.getElementById('downloadCsvBtn'),
 
@@ -283,7 +287,7 @@
     els.cfgMaxStudentNum.value = String(state.config.maxStudentNum || 28);
     els.cfgExamOpen.checked = Boolean(state.config.examOpen);
     els.cfgShowScore.checked = Boolean(state.config.showScoreToStudent);
-    els.cfgDuplicatePolicy.value = state.config.duplicatePolicy || 'overwrite';
+    els.cfgDuplicatePolicy.value = state.config.duplicatePolicy || 'append';
 
     var html = '';
     for (var c = 1; c <= 15; c += 1) {
@@ -988,15 +992,36 @@
       classes.map(function (c) { return '<option value="' + c + '">' + c + '반 단독 내보내기</option>'; }).join('');
     els.excelScopeSelect.innerHTML = excelHtml;
     els.excelScopeSelect.value = classes.map(String).indexOf(prevExcel) !== -1 ? prevExcel : 'all';
+
+    var dateSet = {};
+    state.submissions.forEach(function (s) {
+      var d = ExamData.getExamDate(s);
+      if (d) dateSet[d] = true;
+    });
+    var dates = Object.keys(dateSet).sort().reverse();
+    var prevDate = els.filterDateSelect.value || 'all';
+    var prevExcelDate = els.excelDateSelect.value || 'all';
+
+    var dateOpts = '<option value="all">전체 날짜</option>' +
+      dates.map(function (d) { return '<option value="' + d + '">' + d + '</option>'; }).join('');
+    els.filterDateSelect.innerHTML = dateOpts;
+    els.filterDateSelect.value = dates.indexOf(prevDate) !== -1 ? prevDate : 'all';
+    els.excelDateSelect.innerHTML = dateOpts;
+    els.excelDateSelect.value = dates.indexOf(prevExcelDate) !== -1 ? prevExcelDate : 'all';
   }
 
   function getFilteredSortedSubmissions() {
     var cls = els.filterClassSelect.value || 'all';
+    var examDate = els.filterDateSelect.value || 'all';
+    var attemptMode = els.attemptViewSelect.value || 'all';
     var sortBy = els.sortSelect.value || 'num';
     var search = els.searchStudentInput.value.trim();
 
-    var list = state.submissions.filter(function (s) {
-      if (cls !== 'all' && Number(s.class_num) !== Number(cls)) return false;
+    var list = ExamData.filterSubmissionsByDateAndAttempt(state.submissions, state.config, {
+      classNum: cls,
+      examDate: examDate,
+      attemptMode: attemptMode
+    }).filter(function (s) {
       if (search && String(s.student_num).indexOf(search) === -1) return false;
       return true;
     });
@@ -1014,7 +1039,10 @@
       if (Number(a.class_num) !== Number(b.class_num)) {
         return Number(a.class_num) - Number(b.class_num);
       }
-      return Number(a.student_num) - Number(b.student_num);
+      if (Number(a.student_num) !== Number(b.student_num)) {
+        return Number(a.student_num) - Number(b.student_num);
+      }
+      return String(b.submitted_at || '').localeCompare(String(a.submitted_at || ''));
     });
 
     return list;
@@ -1022,16 +1050,23 @@
 
   function renderResultsTab() {
     var filterCls = els.filterClassSelect.value || 'all';
-    var analytics = ExamData.computeAnalytics(state.submissions, state.config, filterCls);
+    var filterDate = els.filterDateSelect.value || 'all';
+    var attemptMode = els.attemptViewSelect.value || 'all';
+    var scopedSubs = ExamData.filterSubmissionsByDateAndAttempt(state.submissions, state.config, {
+      classNum: 'all',
+      examDate: filterDate,
+      attemptMode: attemptMode
+    });
+    var analytics = ExamData.computeAnalytics(scopedSubs, state.config, filterCls);
     var list = getFilteredSortedSubmissions();
 
     // KPI Grid
     var totalLv = analytics.count || 1;
     els.kpiGrid.innerHTML =
       '<div class="kpi-card">' +
-        '<div class="kpi-label">응시 인원</div>' +
-        '<div class="kpi-value">' + analytics.count + '명</div>' +
-        '<div class="kpi-sub">' + (filterCls === 'all' ? '전체 반 합계' : filterCls + '반 기준') + '</div>' +
+        '<div class="kpi-label">응시 기록 / 학생 수</div>' +
+        '<div class="kpi-value">' + analytics.count + '건</div>' +
+        '<div class="kpi-sub">학생 ' + analytics.uniqueStudentCount + '명 · ' + (filterCls === 'all' ? '전체 반' : filterCls + '반') + (filterDate === 'all' ? '' : ' · ' + filterDate) + '</div>' +
       '</div>' +
       '<div class="kpi-card">' +
         '<div class="kpi-label">평균 점수 (100점 환산)</div>' +
@@ -1065,7 +1100,7 @@
       els.missingCard.classList.add('hidden');
     }
 
-    renderTypoReviewPanel(filterCls);
+    renderTypoReviewPanel(scopedSubs, filterCls);
 
     // Question accuracy bar chart
     els.questionChart.innerHTML = analytics.questionStats
@@ -1137,10 +1172,10 @@
       .join('');
 
     // Student Table
-    els.tableCountBadge.textContent = list.length + '명 표시';
+    els.tableCountBadge.textContent = list.length + '건 표시';
     if (!list.length) {
       els.resultsTableBody.innerHTML =
-        '<tr><td colspan="13" style="padding: 28px; color: var(--text-light);">표시할 제출 결과가 없습니다.</td></tr>';
+        '<tr><td colspan="14" style="padding: 28px; color: var(--text-light);">표시할 제출 결과가 없습니다.</td></tr>';
       return;
     }
 
@@ -1152,6 +1187,7 @@
         var lvBadge = lv === '상' ? 'badge-success' : lv === '중' ? 'badge-warning' : 'badge-danger';
         var hasOv = s.override_score !== '' && s.override_score !== null && s.override_score !== undefined;
         var typoCount = Number(g.pendingTypoCount) || 0;
+        var attNum = ExamData.getAttemptNum(s);
 
         function cellHtml(qk) {
           var q = g.questions[qk];
@@ -1165,6 +1201,7 @@
             '<td><strong>' + s.student_num + '번</strong>' +
               (typoCount > 0 ? ' <span class="badge badge-warning" style="font-size:10px;">오타 ' + typoCount + '</span>' : '') +
             '</td>' +
+            '<td><span class="badge badge-neutral">' + attNum + '차</span></td>' +
             cellHtml('q1') +
             cellHtml('q2') +
             cellHtml('q3') +
@@ -1188,10 +1225,11 @@
     });
   }
 
-  function renderTypoReviewPanel(filterCls) {
+  function renderTypoReviewPanel(sourceSubs, filterCls) {
+    var baseList = Array.isArray(sourceSubs) ? sourceSubs : state.submissions;
     var targetSubs = filterCls && filterCls !== 'all'
-      ? state.submissions.filter(function (s) { return Number(s.class_num) === Number(filterCls); })
-      : state.submissions;
+      ? baseList.filter(function (s) { return Number(s.class_num) === Number(filterCls); })
+      : baseList;
     var items = ExamData.collectTypoCandidates(targetSubs, state.config);
     var autoItems = ExamData.collectAutoTypoAccepted(targetSubs, state.config);
 
@@ -1292,7 +1330,9 @@
     var g = ExamData.ensureSubmissionGrading(sub, state.config);
     var key = state.config.answerKey;
 
-    els.detailModalTitle.textContent = sub.grade + '학년 ' + sub.class_num + '반 ' + sub.student_num + '번 답안 상세';
+    els.detailModalTitle.textContent =
+      sub.grade + '학년 ' + sub.class_num + '반 ' + sub.student_num + '번 (' +
+      ExamData.getAttemptNum(sub) + '차 · ' + escapeHtml(sub.submitted_at || ExamData.getExamDate(sub)) + ')';
 
     var matchRows = ['q1', 'q2', 'q3']
       .map(function (qk, i) {
@@ -1459,22 +1499,26 @@
   // =========================================================
   // Tab 4: Excel Export
   // =========================================================
-  function exportExcel(scopeClass) {
+  function exportExcel(scopeClass, scopeDate, scopeAttempt) {
     var targetScope = scopeClass || els.excelScopeSelect.value || 'all';
-    var filtered =
-      targetScope === 'all'
-        ? state.submissions.slice()
-        : state.submissions.filter(function (s) { return Number(s.class_num) === Number(targetScope); });
+    var targetDate = scopeDate || els.excelDateSelect.value || 'all';
+    var targetAttempt = scopeAttempt || els.excelAttemptSelect.value || 'all';
+    var filtered = ExamData.filterSubmissionsByDateAndAttempt(state.submissions, state.config, {
+      classNum: targetScope,
+      examDate: targetDate,
+      attemptMode: targetAttempt
+    });
 
     if (!filtered.length) {
       showToast('내보낼 제출 데이터가 없습니다.', 'error');
       return;
     }
 
-    var scopeLabel = targetScope === 'all' ? '전체 반' : targetScope + '반';
+    var scopeLabel = (targetScope === 'all' ? '전체 반' : targetScope + '반') + (targetDate === 'all' ? '' : ' (' + targetDate + ')');
     var sheets = ExamData.buildExcelSheetsData(filtered, state.config, scopeLabel);
     var today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    var fileBase = '11단원_수행평가_성적분석_' + (targetScope === 'all' ? '전체' : targetScope + '반') + '_' + today;
+    var dateTag = targetDate === 'all' ? today : targetDate.replace(/-/g, '');
+    var fileBase = '11단원_수행평가_성적분석_' + (targetScope === 'all' ? '전체' : targetScope + '반') + '_' + dateTag;
 
     if (window.XLSX && window.XLSX.utils) {
       var wb = window.XLSX.utils.book_new();
@@ -1584,13 +1628,19 @@
 
     // Results Tab events
     els.filterClassSelect.addEventListener('change', renderResultsTab);
+    els.filterDateSelect.addEventListener('change', renderResultsTab);
+    els.attemptViewSelect.addEventListener('change', renderResultsTab);
     els.sortSelect.addEventListener('change', renderResultsTab);
     els.searchStudentInput.addEventListener('input', renderResultsTab);
     els.resultsRefreshBtn.addEventListener('click', function () {
       refreshFromServer().catch(function (err) { showToast(err.message, 'error'); });
     });
     els.quickExcelBtn.addEventListener('click', function () {
-      exportExcel(els.filterClassSelect.value || 'all');
+      exportExcel(
+        els.filterClassSelect.value || 'all',
+        els.filterDateSelect.value || 'all',
+        els.attemptViewSelect.value || 'all'
+      );
     });
     els.autoRefreshCheck.addEventListener('change', function () {
       if (els.autoRefreshCheck.checked) {
@@ -1605,13 +1655,21 @@
 
     // Excel Tab events
     els.downloadExcelBtn.addEventListener('click', function () {
-      exportExcel(els.excelScopeSelect.value || 'all');
+      exportExcel(
+        els.excelScopeSelect.value || 'all',
+        els.excelDateSelect.value || 'all',
+        els.excelAttemptSelect.value || 'all'
+      );
     });
     els.downloadCsvBtn.addEventListener('click', function () {
       var scope = els.excelScopeSelect.value || 'all';
-      var filtered = scope === 'all'
-        ? state.submissions.slice()
-        : state.submissions.filter(function (s) { return Number(s.class_num) === Number(scope); });
+      var scopeDate = els.excelDateSelect.value || 'all';
+      var scopeAttempt = els.excelAttemptSelect.value || 'all';
+      var filtered = ExamData.filterSubmissionsByDateAndAttempt(state.submissions, state.config, {
+        classNum: scope,
+        examDate: scopeDate,
+        attemptMode: scopeAttempt
+      });
       if (!filtered.length) {
         showToast('내보낼 제출 데이터가 없습니다.', 'error');
         return;

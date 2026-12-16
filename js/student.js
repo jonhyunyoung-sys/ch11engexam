@@ -723,6 +723,7 @@
 
     els.receiptDetails.innerHTML =
       '<div class="receipt-row"><span>학생</span><strong>' + sub.grade + '학년 ' + sub.class_num + '반 ' + sub.student_num + '번</strong></div>' +
+      (sub.attempt_num ? '<div class="receipt-row"><span>응시 회차</span><strong>' + sub.attempt_num + '차 응시</strong></div>' : '') +
       '<div class="receipt-row"><span>제출 시각</span><strong>' + escapeHtml(sub.submitted_at || '') + '</strong></div>' +
       (sub.submission_id ? '<div class="receipt-row"><span>접수 번호</span><strong style="font-size:12px;">' + escapeHtml(sub.submission_id) + '</strong></div>' : '');
 

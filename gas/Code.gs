@@ -13,6 +13,7 @@
 
 var SHEET_CONFIG = 'Config';
 var SHEET_SUBMISSIONS = 'Submissions';
+var SHEET_HISTORY = 'SubmissionHistory';
 var DEFAULT_PIN = '1234';
 
 var SUBMISSION_HEADERS = [
@@ -42,14 +43,33 @@ var SUBMISSION_HEADERS = [
   'grading_json',
   'override_score',
   'teacher_note',
-  'blank_overrides_json'
+  'blank_overrides_json',
+  'exam_date',
+  'attempt_num'
+];
+
+var HISTORY_HEADERS = [
+  'history_id',
+  'submission_id',
+  'exam_date',
+  'submitted_at',
+  'grade',
+  'class_num',
+  'student_num',
+  'attempt_num',
+  'raw_score',
+  'max_score',
+  'score_100',
+  'level',
+  'answers_json',
+  'grading_json'
 ];
 
 function getDefaultConfig_() {
   return {
     examOpen: true,
     showScoreToStudent: false,
-    duplicatePolicy: 'overwrite',
+    duplicatePolicy: 'append',
     answerKeyConfigured: false,
     defaultGrade: 6,
     classes: [1, 2, 3, 4, 5, 6],
@@ -92,7 +112,7 @@ function mergeConfig_(partial) {
   if (typeof partial.examOpen === 'boolean') base.examOpen = partial.examOpen;
   if (typeof partial.showScoreToStudent === 'boolean') base.showScoreToStudent = partial.showScoreToStudent;
   if (typeof partial.answerKeyConfigured === 'boolean') base.answerKeyConfigured = partial.answerKeyConfigured;
-  if (partial.duplicatePolicy === 'block' || partial.duplicatePolicy === 'overwrite') {
+  if (partial.duplicatePolicy === 'block' || partial.duplicatePolicy === 'overwrite' || partial.duplicatePolicy === 'append') {
     base.duplicatePolicy = partial.duplicatePolicy;
   }
   if (partial.defaultGrade) base.defaultGrade = Number(partial.defaultGrade) || 6;
@@ -178,8 +198,17 @@ function jsonOutput_(obj) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
+function nowDateAndTime_(dateObj) {
+  var d = dateObj || new Date();
+  var tz = Session.getScriptTimeZone() || 'Asia/Seoul';
+  return {
+    examDate: Utilities.formatDate(d, tz, 'yyyy-MM-dd'),
+    timestamp: Utilities.formatDate(d, tz, 'yyyy-MM-dd HH:mm:ss')
+  };
+}
+
 function nowString_() {
-  return Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss');
+  return nowDateAndTime_(new Date()).timestamp;
 }
 
 function ensureSheets_() {
@@ -211,7 +240,17 @@ function ensureSheets_() {
     subSheet.getRange(1, existingCols + 1, 1, missingHeaders.length).setValues([missingHeaders]).setFontWeight('bold');
   }
 
-  return { ss: ss, cfgSheet: cfgSheet, subSheet: subSheet };
+  var histSheet = ss.getSheetByName(SHEET_HISTORY);
+  if (!histSheet) {
+    histSheet = ss.insertSheet(SHEET_HISTORY);
+    histSheet.getRange(1, 1, 1, HISTORY_HEADERS.length).setValues([HISTORY_HEADERS]).setFontWeight('bold');
+    histSheet.setFrozenRows(1);
+  } else if (histSheet.getLastRow() < 1) {
+    histSheet.getRange(1, 1, 1, HISTORY_HEADERS.length).setValues([HISTORY_HEADERS]).setFontWeight('bold');
+    histSheet.setFrozenRows(1);
+  }
+
+  return { ss: ss, cfgSheet: cfgSheet, subSheet: subSheet, histSheet: histSheet };
 }
 
 function getConfigRowMap_(cfgSheet) {
@@ -537,9 +576,22 @@ function rowToSubmissionObj_(row) {
   }
   var overrideVal = row[24];
   var hasOverride = overrideVal !== '' && overrideVal !== null && overrideVal !== undefined;
+  var submittedAtStr = String(row[1] || '');
+  var examDateVal = row[27];
+  var examDateStr = '';
+  if (examDateVal instanceof Date) {
+    examDateStr = Utilities.formatDate(examDateVal, Session.getScriptTimeZone() || 'Asia/Seoul', 'yyyy-MM-dd');
+  } else {
+    examDateStr = String(examDateVal || '').trim() || submittedAtStr.slice(0, 10);
+  }
+  var attemptNum = Number(row[28]);
+  if (!isFinite(attemptNum) || attemptNum < 1) attemptNum = 1;
+
   return {
     submission_id: String(row[0] || ''),
-    submitted_at: String(row[1] || ''),
+    submitted_at: submittedAtStr,
+    exam_date: examDateStr,
+    attempt_num: attemptNum,
     grade: Number(row[2]) || 6,
     class_num: Number(row[3]) || 1,
     student_num: Number(row[4]) || 1,
@@ -568,11 +620,14 @@ function readAllSubmissions_(subSheet) {
   return list;
 }
 
-function buildSubmissionRow_(subId, submittedAt, grade, classNum, studentNum, answers, grading, overrideScore, teacherNote, config, blankOverrides) {
+function buildSubmissionRow_(subId, submittedAt, grade, classNum, studentNum, answers, grading, overrideScore, teacherNote, config, blankOverrides, examDate, attemptNum) {
   var hasOverride = overrideScore !== '' && overrideScore !== null && overrideScore !== undefined && isFinite(Number(overrideScore));
   var finalScore = hasOverride ? round1_(Number(overrideScore)) : grading.score100;
   var level = classifyLevel_(finalScore, config.levels);
   var bo = blankOverrides && typeof blankOverrides === 'object' ? blankOverrides : {};
+  var exDate = String(examDate || '').trim() || String(submittedAt || '').slice(0, 10);
+  var att = Number(attemptNum);
+  if (!isFinite(att) || att < 1) att = 1;
   return [
     subId,
     submittedAt,
@@ -600,7 +655,9 @@ function buildSubmissionRow_(subId, submittedAt, grade, classNum, studentNum, an
     JSON.stringify(grading),
     hasOverride ? round1_(Number(overrideScore)) : '',
     String(teacherNote || ''),
-    JSON.stringify(bo)
+    JSON.stringify(bo),
+    exDate,
+    att
   ];
 }
 
@@ -629,7 +686,9 @@ function regradeAllRows_(subSheet, cfgForRegrade) {
           subObj.override_score,
           subObj.teacher_note,
           cfgForRegrade,
-          subObj.blank_overrides
+          subObj.blank_overrides,
+          subObj.exam_date,
+          subObj.attempt_num
         )
       );
       updatedCount += 1;
@@ -679,6 +738,7 @@ function doPost(e) {
     var sheets = ensureSheets_();
     var cfgSheet = sheets.cfgSheet;
     var subSheet = sheets.subSheet;
+    var histSheet = sheets.histSheet;
 
     if (action === 'verifyPin') {
       if (!verifyPinOrThrow_(cfgSheet, body.pin)) {
@@ -702,13 +762,16 @@ function doPost(e) {
 
       var answers = normalizeAnswers_(payload.answers);
       var grading = gradeSubmission_(answers, cfg, {});
-      var ts = nowString_();
+      var nowInfo = nowDateAndTime_(new Date());
+      var ts = nowInfo.timestamp;
+      var examDate = nowInfo.examDate;
 
       var lastRow = subSheet.getLastRow();
       var existingRowIndex = -1;
       var existingSubId = '';
+      var maxAttemptNum = 0;
       if (lastRow >= 2) {
-        var existingRows = subSheet.getRange(2, 1, lastRow - 1, 5).getValues();
+        var existingRows = subSheet.getRange(2, 1, lastRow - 1, SUBMISSION_HEADERS.length).getValues();
         for (var i = 0; i < existingRows.length; i++) {
           if (
             Number(existingRows[i][2]) === grade &&
@@ -717,7 +780,23 @@ function doPost(e) {
           ) {
             existingRowIndex = i + 2;
             existingSubId = String(existingRows[i][0]);
-            break;
+            var rowAtt = Number(existingRows[i][28]) || 1;
+            if (rowAtt > maxAttemptNum) maxAttemptNum = rowAtt;
+          }
+        }
+      }
+
+      var histLastRow = histSheet.getLastRow();
+      if (histLastRow >= 2) {
+        var histMeta = histSheet.getRange(2, 5, histLastRow - 1, 4).getValues();
+        for (var hi = 0; hi < histMeta.length; hi++) {
+          if (
+            Number(histMeta[hi][0]) === grade &&
+            Number(histMeta[hi][1]) === classNum &&
+            Number(histMeta[hi][2]) === studentNum
+          ) {
+            var hAtt = Number(histMeta[hi][3]) || 1;
+            if (hAtt > maxAttemptNum) maxAttemptNum = hAtt;
           }
         }
       }
@@ -730,14 +809,33 @@ function doPost(e) {
         });
       }
 
-      var subId = existingSubId || Utilities.getUuid();
-      var rowData = buildSubmissionRow_(subId, ts, grade, classNum, studentNum, answers, grading, '', '', cfg, {});
+      var attemptNum = maxAttemptNum + 1;
+      var useOverwrite = cfg.duplicatePolicy === 'overwrite' && existingRowIndex !== -1;
+      var subId = useOverwrite && existingSubId ? existingSubId : Utilities.getUuid();
+      var rowData = buildSubmissionRow_(subId, ts, grade, classNum, studentNum, answers, grading, '', '', cfg, {}, examDate, attemptNum);
 
-      if (existingRowIndex !== -1) {
+      if (useOverwrite) {
         subSheet.getRange(existingRowIndex, 1, 1, SUBMISSION_HEADERS.length).setValues([rowData]);
       } else {
         subSheet.appendRow(rowData);
       }
+
+      histSheet.appendRow([
+        Utilities.getUuid(),
+        subId,
+        examDate,
+        ts,
+        grade,
+        classNum,
+        studentNum,
+        attemptNum,
+        grading.rawScore,
+        grading.maxScore,
+        grading.score100,
+        grading.level,
+        JSON.stringify(answers),
+        JSON.stringify(grading)
+      ]);
 
       var result = {
         ok: true,
@@ -745,6 +843,8 @@ function doPost(e) {
         submission: {
           submission_id: subId,
           submitted_at: ts,
+          exam_date: examDate,
+          attempt_num: attemptNum,
           grade: grade,
           class_num: classNum,
           student_num: studentNum
@@ -823,7 +923,9 @@ function doPost(e) {
             bObj.override_score,
             bObj.teacher_note,
             bCfg,
-            nextBo
+            nextBo,
+            bObj.exam_date,
+            bObj.attempt_num
           );
           subSheet.getRange(bi + 2, 1, 1, SUBMISSION_HEADERS.length).setValues([bNewRow]);
           return jsonOutput_({ ok: true, submission: rowToSubmissionObj_(bNewRow) });
@@ -859,7 +961,9 @@ function doPost(e) {
             ovVal,
             body.teacherNote,
             cfgNow,
-            obj.blank_overrides
+            obj.blank_overrides,
+            obj.exam_date,
+            obj.attempt_num
           );
           subSheet.getRange(idx + 2, 1, 1, SUBMISSION_HEADERS.length).setValues([newRow]);
           return jsonOutput_({ ok: true, submission: rowToSubmissionObj_(newRow) });
