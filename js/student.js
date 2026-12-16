@@ -20,6 +20,7 @@
     activeStudentId: null,
     drag: null,
     submitting: false,
+    pendingSubmissionId: null,
     answers: {
       q1: { place: '', transport: '' },
       q2: { place: '', transport: '' },
@@ -70,6 +71,7 @@
 
     confirmModal: document.getElementById('confirmModal'),
     confirmBody: document.getElementById('confirmBody'),
+    submitStatusBox: document.getElementById('submitStatusBox'),
     closeConfirmBtn: document.getElementById('closeConfirmBtn'),
     cancelConfirmBtn: document.getElementById('cancelConfirmBtn'),
     confirmSubmitBtn: document.getElementById('confirmSubmitBtn'),
@@ -84,6 +86,17 @@
     toastTimer = setTimeout(function () {
       els.toast.classList.add('hidden');
     }, 3200);
+  }
+
+  function createClientSubmissionId() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return 'sub_' + window.crypto.randomUUID();
+    }
+    return 'sub_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+  }
+
+  function invalidatePendingSubmissionId() {
+    state.pendingSubmissionId = null;
   }
 
   function escapeHtml(str) {
@@ -243,6 +256,18 @@
     updateProgress();
   }
 
+  function setMatchAnswerPlace(studentId, placeId) {
+    var pk = 'q' + studentId;
+    state.answers[pk].place = placeId;
+    invalidatePendingSubmissionId();
+  }
+
+  function setMatchAnswerTransport(studentId, transportId) {
+    var qk = 'q' + studentId;
+    state.answers[qk].transport = transportId;
+    invalidatePendingSubmissionId();
+  }
+
   function getAnchorPoint(selector) {
     var dot = els.matchingBoard.querySelector(selector);
     if (!dot) return null;
@@ -324,7 +349,7 @@
         }
       }
       var placeKey = 'q' + state.activeStudentId;
-      state.answers[placeKey].place = state.answers[placeKey].place === id ? '' : id;
+      setMatchAnswerPlace(state.activeStudentId, state.answers[placeKey].place === id ? '' : id);
       updateMatchingVisuals();
       return;
     }
@@ -342,7 +367,7 @@
         }
       }
       var qk = 'q' + state.activeStudentId;
-      state.answers[qk].transport = state.answers[qk].transport === id ? '' : id;
+      setMatchAnswerTransport(state.activeStudentId, state.answers[qk].transport === id ? '' : id);
       // Auto-advance to next incomplete student if current student now has both
       if (state.answers[qk].place && state.answers[qk].transport) {
         var nextEmpty = ExamData.MATCHING_ITEMS.students.find(function (s) {
@@ -435,9 +460,9 @@
         var tCol = targetNode.getAttribute('data-col');
         var tId = targetNode.getAttribute('data-id');
         if (dragInfo.stage === 'place' && tCol === 'place') {
-          state.answers['q' + dragInfo.studentId].place = tId;
+          setMatchAnswerPlace(dragInfo.studentId, tId);
         } else if (dragInfo.stage === 'transport' && tCol === 'transport') {
-          state.answers['q' + dragInfo.studentId].transport = tId;
+          setMatchAnswerTransport(dragInfo.studentId, tId);
         }
       }
       updateMatchingVisuals();
@@ -454,6 +479,7 @@
       state.answers.q2 = { place: '', transport: '' };
       state.answers.q3 = { place: '', transport: '' };
       state.activeStudentId = null;
+      invalidatePendingSubmissionId();
       updateMatchingVisuals();
     });
   }
@@ -559,6 +585,7 @@
         var qid = inp.getAttribute('data-qid');
         var bidx = Number(inp.getAttribute('data-bidx'));
         state.answers[qid][bidx] = inp.value;
+        invalidatePendingSubmissionId();
         inp.classList.toggle('is-filled', Boolean(inp.value.trim()));
         updateDialogueBadges();
         updateProgress();
@@ -654,18 +681,40 @@
     }
 
     els.confirmBody.innerHTML = html;
+    if (els.submitStatusBox) {
+      els.submitStatusBox.className = 'banner banner-info hidden';
+      els.submitStatusBox.textContent = '';
+    }
+    els.confirmSubmitBtn.textContent = '최종 제출';
+    els.confirmSubmitBtn.disabled = false;
+    els.cancelConfirmBtn.disabled = false;
+    els.closeConfirmBtn.disabled = false;
     els.confirmModal.classList.remove('hidden');
   }
 
   function closeConfirmModal() {
+    if (state.submitting) return;
     els.confirmModal.classList.add('hidden');
+  }
+
+  function setSubmitStatus(kind, message) {
+    if (!els.submitStatusBox) return;
+    if (!message) {
+      els.submitStatusBox.className = 'banner banner-info hidden';
+      els.submitStatusBox.textContent = '';
+      return;
+    }
+    els.submitStatusBox.className = 'banner ' + (kind === 'error' ? 'banner-danger' : (kind === 'warning' ? 'banner-warning' : 'banner-info'));
+    els.submitStatusBox.textContent = message;
   }
 
   async function submitAssessment() {
     if (state.submitting) return;
     state.submitting = true;
     els.confirmSubmitBtn.disabled = true;
-    els.confirmSubmitBtn.textContent = '제출 중...';
+    els.cancelConfirmBtn.disabled = true;
+    els.closeConfirmBtn.disabled = true;
+    els.confirmSubmitBtn.textContent = '저장 확인 중...';
 
     try {
       if (isPreviewMode) {
@@ -681,6 +730,7 @@
           showScoreToStudent: false,
           completion: c
         });
+        state.submitting = false;
         closeConfirmModal();
         return;
       }
@@ -689,21 +739,51 @@
         throw new Error('연결된 서버 주소(API)가 없습니다. 교사 QR 코드로 다시 접속해주세요.');
       }
 
-      var res = await ApiClient.submitExam({
-        grade: state.grade,
-        classNum: state.classNum,
-        studentNum: state.studentNum,
-        answers: state.answers
-      });
+      if (!state.pendingSubmissionId) {
+        state.pendingSubmissionId = createClientSubmissionId();
+      }
 
+      var res = await ApiClient.submitExam(
+        {
+          grade: state.grade,
+          classNum: state.classNum,
+          studentNum: state.studentNum,
+          clientSubmissionId: state.pendingSubmissionId,
+          answers: state.answers
+        },
+        undefined,
+        {
+          onStatus: function (info) {
+            if (info.phase === 'sending') {
+              setSubmitStatus('info', '답안을 서버에 저장하고 있습니다... (' + info.attempt + '/' + info.maxAttempts + '차 시도) 잠시만 기다려 주세요.');
+              els.confirmSubmitBtn.textContent = '저장 확인 중 (' + info.attempt + '/' + info.maxAttempts + ')';
+            } else if (info.phase === 'retrying') {
+              var sec = (info.waitMs / 1000).toFixed(1);
+              setSubmitStatus('warning', '동시 제출이 몰려 ' + sec + '초 후 자동으로 다시 시도합니다... (' + info.nextAttempt + '/' + info.maxAttempts + '차 시도)');
+              els.confirmSubmitBtn.textContent = '자동 재시도 대기...';
+            }
+          }
+        }
+      );
+
+      if (!res || res.ok !== true || !res.submission || !res.submission.submission_id) {
+        throw new Error('서버 저장 완료 확인을 받지 못했습니다. 다시 제출해 주세요.');
+      }
+
+      state.pendingSubmissionId = null;
+      state.submitting = false;
       closeConfirmModal();
       showReceipt(res);
     } catch (err) {
-      showToast(err.message || '제출 중 오류가 발생했습니다.', 'error');
+      var errMsg = (err && err.message) || '제출 중 오류가 발생했습니다.';
+      setSubmitStatus('error', '저장이 완료되지 않았습니다: ' + errMsg + ' 입력한 답안은 그대로 유지되니 [다시 제출하기]를 눌러 주세요.');
+      showToast(errMsg, 'error');
+      els.confirmSubmitBtn.textContent = '다시 제출하기';
     } finally {
       state.submitting = false;
       els.confirmSubmitBtn.disabled = false;
-      els.confirmSubmitBtn.textContent = '최종 제출';
+      els.cancelConfirmBtn.disabled = false;
+      els.closeConfirmBtn.disabled = false;
     }
   }
 
@@ -781,14 +861,17 @@
     // Identity events
     els.gradeSelect.addEventListener('change', function () {
       state.grade = Number(els.gradeSelect.value) || 6;
+      invalidatePendingSubmissionId();
       updateIdentityPreview();
     });
     els.classSelect.addEventListener('change', function () {
       state.classNum = Number(els.classSelect.value) || 0;
+      invalidatePendingSubmissionId();
       updateIdentityPreview();
     });
     els.studentNumSelect.addEventListener('change', function () {
       state.studentNum = Number(els.studentNumSelect.value) || 0;
+      invalidatePendingSubmissionId();
       updateIdentityPreview();
     });
     els.unlockClassBtn.addEventListener('click', function () {
@@ -804,6 +887,7 @@
     els.cancelConfirmBtn.addEventListener('click', closeConfirmModal);
     els.confirmSubmitBtn.addEventListener('click', submitAssessment);
     els.retakeBtn.addEventListener('click', function () {
+      invalidatePendingSubmissionId();
       els.receiptSection.classList.add('hidden');
       els.examMain.classList.remove('hidden');
       els.stickyFooter.classList.remove('hidden');

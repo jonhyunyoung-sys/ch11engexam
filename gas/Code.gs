@@ -16,6 +16,15 @@ var SHEET_SUBMISSIONS = 'Submissions';
 var SHEET_HISTORY = 'SubmissionHistory';
 var DEFAULT_PIN = '1234';
 
+var LOCK_WAIT_MS = 25000;
+var CACHE_TTL_CONFIG = 60;
+var CACHE_TTL_SCHEMA = 300;
+var CACHE_TTL_INDEX = 300;
+var CACHE_KEY_CONFIG = 'exam_config_v1';
+var CACHE_KEY_PIN = 'teacher_pin_v1';
+var CACHE_KEY_SCHEMA = 'schema_ready_v5';
+var CACHE_KEY_SUB_INDEX = 'sub_index_v1';
+
 var SUBMISSION_HEADERS = [
   'submission_id',
   'submitted_at',
@@ -45,7 +54,8 @@ var SUBMISSION_HEADERS = [
   'teacher_note',
   'blank_overrides_json',
   'exam_date',
-  'attempt_num'
+  'attempt_num',
+  'client_submission_id'
 ];
 
 var HISTORY_HEADERS = [
@@ -253,6 +263,53 @@ function ensureSheets_() {
   return { ss: ss, cfgSheet: cfgSheet, subSheet: subSheet, histSheet: histSheet };
 }
 
+function getScriptCacheSafe_() {
+  try {
+    return typeof CacheService !== 'undefined' ? CacheService.getScriptCache() : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function getSheetsFast_() {
+  var cache = getScriptCacheSafe_();
+  if (cache && cache.get(CACHE_KEY_SCHEMA) === '1') {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var cfgSheet = ss.getSheetByName(SHEET_CONFIG);
+    var subSheet = ss.getSheetByName(SHEET_SUBMISSIONS);
+    var histSheet = ss.getSheetByName(SHEET_HISTORY);
+    if (cfgSheet && subSheet && histSheet) {
+      return { ss: ss, cfgSheet: cfgSheet, subSheet: subSheet, histSheet: histSheet };
+    }
+  }
+  var ensured = ensureSheets_();
+  if (cache) {
+    try { cache.put(CACHE_KEY_SCHEMA, '1', CACHE_TTL_SCHEMA); } catch (e) {}
+  }
+  return ensured;
+}
+
+function invalidateConfigCache_() {
+  var cache = getScriptCacheSafe_();
+  if (cache) {
+    try { cache.remove(CACHE_KEY_CONFIG); } catch (e) {}
+  }
+}
+
+function invalidatePinCache_() {
+  var cache = getScriptCacheSafe_();
+  if (cache) {
+    try { cache.remove(CACHE_KEY_PIN); } catch (e) {}
+  }
+}
+
+function invalidateSubIndexCache_() {
+  var cache = getScriptCacheSafe_();
+  if (cache) {
+    try { cache.remove(CACHE_KEY_SUB_INDEX); } catch (e) {}
+  }
+}
+
 function getConfigRowMap_(cfgSheet) {
   var lastRow = cfgSheet.getLastRow();
   var map = {};
@@ -300,8 +357,40 @@ function readExamConfig_(cfgSheet) {
   return def;
 }
 
+function readStoredPinCached_(cfgSheet) {
+  var cache = getScriptCacheSafe_();
+  if (cache) {
+    try {
+      var cachedPin = cache.get(CACHE_KEY_PIN);
+      if (cachedPin) return String(cachedPin).trim();
+    } catch (e) {}
+  }
+  var pin = readStoredPin_(cfgSheet);
+  if (cache) {
+    try { cache.put(CACHE_KEY_PIN, pin, CACHE_TTL_CONFIG); } catch (e) {}
+  }
+  return pin;
+}
+
+function readExamConfigCached_(cfgSheet) {
+  var cache = getScriptCacheSafe_();
+  if (cache) {
+    try {
+      var raw = cache.get(CACHE_KEY_CONFIG);
+      if (raw) {
+        return mergeConfig_(JSON.parse(raw));
+      }
+    } catch (e) {}
+  }
+  var cfg = readExamConfig_(cfgSheet);
+  if (cache) {
+    try { cache.put(CACHE_KEY_CONFIG, JSON.stringify(cfg), CACHE_TTL_CONFIG); } catch (e) {}
+  }
+  return cfg;
+}
+
 function verifyPinOrThrow_(cfgSheet, pin) {
-  var stored = readStoredPin_(cfgSheet);
+  var stored = readStoredPinCached_(cfgSheet);
   if (String(pin || '').trim() !== stored) {
     return false;
   }
@@ -586,12 +675,14 @@ function rowToSubmissionObj_(row) {
   }
   var attemptNum = Number(row[28]);
   if (!isFinite(attemptNum) || attemptNum < 1) attemptNum = 1;
+  var clientSubId = String(row[29] || '');
 
   return {
     submission_id: String(row[0] || ''),
     submitted_at: submittedAtStr,
     exam_date: examDateStr,
     attempt_num: attemptNum,
+    client_submission_id: clientSubId,
     grade: Number(row[2]) || 6,
     class_num: Number(row[3]) || 1,
     student_num: Number(row[4]) || 1,
@@ -620,7 +711,7 @@ function readAllSubmissions_(subSheet) {
   return list;
 }
 
-function buildSubmissionRow_(subId, submittedAt, grade, classNum, studentNum, answers, grading, overrideScore, teacherNote, config, blankOverrides, examDate, attemptNum) {
+function buildSubmissionRow_(subId, submittedAt, grade, classNum, studentNum, answers, grading, overrideScore, teacherNote, config, blankOverrides, examDate, attemptNum, clientSubId, preJson) {
   var hasOverride = overrideScore !== '' && overrideScore !== null && overrideScore !== undefined && isFinite(Number(overrideScore));
   var finalScore = hasOverride ? round1_(Number(overrideScore)) : grading.score100;
   var level = classifyLevel_(finalScore, config.levels);
@@ -628,6 +719,8 @@ function buildSubmissionRow_(subId, submittedAt, grade, classNum, studentNum, an
   var exDate = String(examDate || '').trim() || String(submittedAt || '').slice(0, 10);
   var att = Number(attemptNum);
   if (!isFinite(att) || att < 1) att = 1;
+  var ansJson = preJson && preJson.answersJson ? preJson.answersJson : JSON.stringify(answers);
+  var grdJson = preJson && preJson.gradingJson ? preJson.gradingJson : JSON.stringify(grading);
   return [
     subId,
     submittedAt,
@@ -651,14 +744,135 @@ function buildSubmissionRow_(subId, submittedAt, grade, classNum, studentNum, an
     grading.questions.q4.status,
     grading.questions.q5.status,
     grading.questions.q6.status,
-    JSON.stringify(answers),
-    JSON.stringify(grading),
+    ansJson,
+    grdJson,
     hasOverride ? round1_(Number(overrideScore)) : '',
     String(teacherNote || ''),
     JSON.stringify(bo),
     exDate,
-    att
+    att,
+    String(clientSubId || '')
   ];
+}
+
+function writeSubmissionRowAt_(subSheet, targetRow, rowData, index) {
+  if (index && typeof index.maxRows === 'number') {
+    if (targetRow > index.maxRows) {
+      subSheet.insertRowsAfter(index.maxRows, 50);
+      index.maxRows += 50;
+    }
+  } else if (targetRow > subSheet.getMaxRows()) {
+    subSheet.insertRowsAfter(subSheet.getMaxRows(), 50);
+  }
+  subSheet.getRange(targetRow, 1, 1, SUBMISSION_HEADERS.length).setValues([rowData]);
+}
+
+function buildSubmissionIndex_(subSheet, histSheet, actualLastRow) {
+  var index = {
+    lastRow: actualLastRow,
+    maxRows: subSheet.getMaxRows(),
+    byStudent: {},
+    byClientId: {}
+  };
+  if (actualLastRow >= 2) {
+    var count = actualLastRow - 1;
+    var leftCols = subSheet.getRange(2, 1, count, 5).getValues();
+    var rightCols = subSheet.getRange(2, 28, count, 3).getValues();
+    for (var i = 0; i < count; i++) {
+      var sid = String(leftCols[i][0] || '').trim();
+      if (!sid) continue;
+      var ts = String(leftCols[i][1] || '');
+      var g = Number(leftCols[i][2]) || 6;
+      var c = Number(leftCols[i][3]) || 1;
+      var n = Number(leftCols[i][4]) || 1;
+      var exDate = rightCols[i][0] instanceof Date
+        ? Utilities.formatDate(rightCols[i][0], Session.getScriptTimeZone() || 'Asia/Seoul', 'yyyy-MM-dd')
+        : (String(rightCols[i][0] || '').trim() || ts.slice(0, 10));
+      var att = Number(rightCols[i][1]) || 1;
+      var cid = String(rightCols[i][2] || '').trim();
+      var stKey = g + '-' + c + '-' + n;
+      var prev = index.byStudent[stKey];
+      var maxAtt = prev && prev.maxAttempt > att ? prev.maxAttempt : att;
+      index.byStudent[stKey] = {
+        rowIndex: i + 2,
+        subId: sid,
+        maxAttempt: maxAtt
+      };
+      if (cid) {
+        index.byClientId[cid] = {
+          submission_id: sid,
+          submitted_at: ts,
+          exam_date: exDate,
+          attempt_num: att,
+          grade: g,
+          class_num: c,
+          student_num: n
+        };
+      }
+    }
+  }
+  if (histSheet) {
+    var histLastRow = histSheet.getLastRow();
+    if (histLastRow >= 2) {
+      var histMeta = histSheet.getRange(2, 5, histLastRow - 1, 4).getValues();
+      for (var hi = 0; hi < histMeta.length; hi++) {
+        var hg = Number(histMeta[hi][0]) || 6;
+        var hc = Number(histMeta[hi][1]) || 1;
+        var hn = Number(histMeta[hi][2]) || 1;
+        var hatt = Number(histMeta[hi][3]) || 1;
+        var hKey = hg + '-' + hc + '-' + hn;
+        if (!index.byStudent[hKey]) {
+          index.byStudent[hKey] = { rowIndex: -1, subId: '', maxAttempt: hatt };
+        } else if (hatt > index.byStudent[hKey].maxAttempt) {
+          index.byStudent[hKey].maxAttempt = hatt;
+        }
+      }
+    }
+  }
+  return index;
+}
+
+function trimClientIndex_(byClientId, limit) {
+  var keys = Object.keys(byClientId);
+  if (keys.length <= limit) return byClientId;
+  var trimmed = {};
+  var start = keys.length - limit;
+  for (var i = start; i < keys.length; i++) {
+    trimmed[keys[i]] = byClientId[keys[i]];
+  }
+  return trimmed;
+}
+
+function getOrRebuildSubIndex_(subSheet, histSheet, actualLastRow) {
+  var cache = getScriptCacheSafe_();
+  if (cache) {
+    try {
+      var raw = cache.get(CACHE_KEY_SUB_INDEX);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && parsed.lastRow === actualLastRow && parsed.byStudent && parsed.byClientId) {
+          return parsed;
+        }
+      }
+    } catch (e) {}
+  }
+  var built = buildSubmissionIndex_(subSheet, histSheet, actualLastRow);
+  if (cache) {
+    try {
+      built.byClientId = trimClientIndex_(built.byClientId, 300);
+      cache.put(CACHE_KEY_SUB_INDEX, JSON.stringify(built), CACHE_TTL_INDEX);
+    } catch (e) {}
+  }
+  return built;
+}
+
+function saveSubIndexToCache_(index) {
+  var cache = getScriptCacheSafe_();
+  if (!cache) return;
+  try {
+    index.byClientId = trimClientIndex_(index.byClientId, 300);
+    cache.put(CACHE_KEY_SUB_INDEX, JSON.stringify(index), CACHE_TTL_INDEX);
+  } catch (e) {}
 }
 
 function regradeAllRows_(subSheet, cfgForRegrade) {
@@ -688,13 +902,16 @@ function regradeAllRows_(subSheet, cfgForRegrade) {
           cfgForRegrade,
           subObj.blank_overrides,
           subObj.exam_date,
-          subObj.attempt_num
+          subObj.attempt_num,
+          subObj.client_submission_id
         )
       );
       updatedCount += 1;
     }
     subSheet.getRange(2, 1, updatedRows.length, SUBMISSION_HEADERS.length).setValues(updatedRows);
+    SpreadsheetApp.flush();
   }
+  invalidateSubIndexCache_();
   return {
     updatedCount: updatedCount,
     submissions: readAllSubmissions_(subSheet)
@@ -713,8 +930,8 @@ function doGet(e) {
       });
     }
     if (action === 'publicConfig') {
-      var sheets = ensureSheets_();
-      var cfg = readExamConfig_(sheets.cfgSheet);
+      var sheets = getSheetsFast_();
+      var cfg = readExamConfigCached_(sheets.cfgSheet);
       return jsonOutput_({
         ok: true,
         config: stripPublicConfig_(cfg)
@@ -727,15 +944,15 @@ function doGet(e) {
 }
 
 function doPost(e) {
-  var lock = LockService.getScriptLock();
+  var lock = null;
+  var lockAcquired = false;
   try {
-    lock.waitLock(15000);
     var body = {};
     if (e && e.postData && e.postData.contents) {
       body = JSON.parse(e.postData.contents);
     }
     var action = String(body.action || '');
-    var sheets = ensureSheets_();
+    var sheets = getSheetsFast_();
     var cfgSheet = sheets.cfgSheet;
     var subSheet = sheets.subSheet;
     var histSheet = sheets.histSheet;
@@ -747,8 +964,18 @@ function doPost(e) {
       return jsonOutput_({ ok: true });
     }
 
+    if (action === 'getTeacherData') {
+      if (!verifyPinOrThrow_(cfgSheet, body.pin)) {
+        return jsonOutput_({ ok: false, code: 'UNAUTHORIZED', message: '교사용 PIN 인증에 실패했습니다.' });
+      }
+      var currentCfg = readExamConfigCached_(cfgSheet);
+      var submissions = readAllSubmissions_(subSheet);
+      return jsonOutput_({ ok: true, config: currentCfg, submissions: submissions });
+    }
+
     if (action === 'submitExam') {
-      var cfg = readExamConfig_(cfgSheet);
+      // Non-critical work OUTSIDE ScriptLock: cached config check, input validation, grading, JSON serialization
+      var cfg = readExamConfigCached_(cfgSheet);
       if (!cfg.examOpen) {
         return jsonOutput_({ ok: false, code: 'EXAM_CLOSED', message: '현재 시험 응시가 마감되었습니다. 선생님께 문의하세요.' });
       }
@@ -759,49 +986,52 @@ function doPost(e) {
       if (!isFinite(grade) || grade < 1 || grade > 6 || !isFinite(classNum) || classNum < 1 || classNum > 20 || !isFinite(studentNum) || studentNum < 1 || studentNum > 40) {
         return jsonOutput_({ ok: false, code: 'INVALID_INPUT', message: '학년, 반, 번호 정보가 올바르지 않습니다.' });
       }
+      var clientSubId = String(payload.clientSubmissionId || '').trim().slice(0, 80);
 
       var answers = normalizeAnswers_(payload.answers);
       var grading = gradeSubmission_(answers, cfg, {});
       var nowInfo = nowDateAndTime_(new Date());
       var ts = nowInfo.timestamp;
       var examDate = nowInfo.examDate;
+      var preJson = {
+        answersJson: JSON.stringify(answers),
+        gradingJson: JSON.stringify(grading)
+      };
 
-      var lastRow = subSheet.getLastRow();
-      var existingRowIndex = -1;
-      var existingSubId = '';
-      var maxAttemptNum = 0;
-      if (lastRow >= 2) {
-        var existingRows = subSheet.getRange(2, 1, lastRow - 1, SUBMISSION_HEADERS.length).getValues();
-        for (var i = 0; i < existingRows.length; i++) {
-          if (
-            Number(existingRows[i][2]) === grade &&
-            Number(existingRows[i][3]) === classNum &&
-            Number(existingRows[i][4]) === studentNum
-          ) {
-            existingRowIndex = i + 2;
-            existingSubId = String(existingRows[i][0]);
-            var rowAtt = Number(existingRows[i][28]) || 1;
-            if (rowAtt > maxAttemptNum) maxAttemptNum = rowAtt;
-          }
-        }
+      // Minimal critical section: ScriptLock ONLY around atomic duplicate check & row write
+      lock = LockService.getScriptLock();
+      lockAcquired = lock.tryLock(LOCK_WAIT_MS);
+      if (!lockAcquired) {
+        return jsonOutput_({
+          ok: false,
+          code: 'LOCK_BUSY',
+          retryable: true,
+          message: '동시 제출이 많아 잠시 대기 중입니다. 자동으로 다시 시도합니다.'
+        });
       }
 
-      var histLastRow = histSheet.getLastRow();
-      if (histLastRow >= 2) {
-        var histMeta = histSheet.getRange(2, 5, histLastRow - 1, 4).getValues();
-        for (var hi = 0; hi < histMeta.length; hi++) {
-          if (
-            Number(histMeta[hi][0]) === grade &&
-            Number(histMeta[hi][1]) === classNum &&
-            Number(histMeta[hi][2]) === studentNum
-          ) {
-            var hAtt = Number(histMeta[hi][3]) || 1;
-            if (hAtt > maxAttemptNum) maxAttemptNum = hAtt;
-          }
+      var actualLastRow = subSheet.getLastRow();
+      var index = getOrRebuildSubIndex_(subSheet, histSheet, actualLastRow);
+      var stKey = grade + '-' + classNum + '-' + studentNum;
+
+      // 1) Idempotency check: same clientSubmissionId already saved (retry after slow response / network drop)
+      if (clientSubId && index.byClientId[clientSubId]) {
+        var dupMeta = index.byClientId[clientSubId];
+        var dupRes = {
+          ok: true,
+          deduplicated: true,
+          showScoreToStudent: Boolean(cfg.showScoreToStudent),
+          submission: dupMeta
+        };
+        if (cfg.showScoreToStudent) {
+          dupRes.grading = grading;
         }
+        return jsonOutput_(dupRes);
       }
 
-      if (existingRowIndex !== -1 && cfg.duplicatePolicy === 'block') {
+      var stEntry = index.byStudent[stKey];
+      var hasExisting = Boolean(stEntry && stEntry.rowIndex >= 2);
+      if (hasExisting && cfg.duplicatePolicy === 'block') {
         return jsonOutput_({
           ok: false,
           code: 'ALREADY_SUBMITTED',
@@ -809,46 +1039,63 @@ function doPost(e) {
         });
       }
 
-      var attemptNum = maxAttemptNum + 1;
-      var useOverwrite = cfg.duplicatePolicy === 'overwrite' && existingRowIndex !== -1;
-      var subId = useOverwrite && existingSubId ? existingSubId : Utilities.getUuid();
-      var rowData = buildSubmissionRow_(subId, ts, grade, classNum, studentNum, answers, grading, '', '', cfg, {}, examDate, attemptNum);
+      var attemptNum = (stEntry ? stEntry.maxAttempt : 0) + 1;
+      var useOverwrite = cfg.duplicatePolicy === 'overwrite' && hasExisting;
+      var subId = useOverwrite && stEntry.subId ? stEntry.subId : Utilities.getUuid();
+      var rowData = buildSubmissionRow_(subId, ts, grade, classNum, studentNum, answers, grading, '', '', cfg, {}, examDate, attemptNum, clientSubId, preJson);
+      var targetRow = useOverwrite ? stEntry.rowIndex : (actualLastRow < 1 ? 2 : actualLastRow + 1);
 
+      writeSubmissionRowAt_(subSheet, targetRow, rowData, index);
+
+      // In 'append' mode (default), Submissions itself stores every date/timestamp/attempt row.
+      // Only write to SubmissionHistory when 'overwrite' replaces an existing row in Submissions.
       if (useOverwrite) {
-        subSheet.getRange(existingRowIndex, 1, 1, SUBMISSION_HEADERS.length).setValues([rowData]);
-      } else {
-        subSheet.appendRow(rowData);
+        histSheet.appendRow([
+          Utilities.getUuid(),
+          subId,
+          examDate,
+          ts,
+          grade,
+          classNum,
+          studentNum,
+          attemptNum,
+          grading.rawScore,
+          grading.maxScore,
+          grading.score100,
+          grading.level,
+          preJson.answersJson,
+          preJson.gradingJson
+        ]);
       }
 
-      histSheet.appendRow([
-        Utilities.getUuid(),
-        subId,
-        examDate,
-        ts,
-        grade,
-        classNum,
-        studentNum,
-        attemptNum,
-        grading.rawScore,
-        grading.maxScore,
-        grading.score100,
-        grading.level,
-        JSON.stringify(answers),
-        JSON.stringify(grading)
-      ]);
+      SpreadsheetApp.flush();
+
+      if (!useOverwrite) {
+        index.lastRow = targetRow;
+      }
+      index.byStudent[stKey] = {
+        rowIndex: targetRow,
+        subId: subId,
+        maxAttempt: attemptNum
+      };
+      var subMeta = {
+        submission_id: subId,
+        submitted_at: ts,
+        exam_date: examDate,
+        attempt_num: attemptNum,
+        grade: grade,
+        class_num: classNum,
+        student_num: studentNum
+      };
+      if (clientSubId) {
+        index.byClientId[clientSubId] = subMeta;
+      }
+      saveSubIndexToCache_(index);
 
       var result = {
         ok: true,
         showScoreToStudent: Boolean(cfg.showScoreToStudent),
-        submission: {
-          submission_id: subId,
-          submitted_at: ts,
-          exam_date: examDate,
-          attempt_num: attemptNum,
-          grade: grade,
-          class_num: classNum,
-          student_num: studentNum
-        }
+        submission: subMeta
       };
       if (cfg.showScoreToStudent) {
         result.grading = grading;
@@ -856,20 +1103,26 @@ function doPost(e) {
       return jsonOutput_(result);
     }
 
-    // All remaining actions require valid teacher PIN
+    // All remaining teacher mutation actions require valid PIN and ScriptLock
     if (!verifyPinOrThrow_(cfgSheet, body.pin)) {
       return jsonOutput_({ ok: false, code: 'UNAUTHORIZED', message: '교사용 PIN 인증에 실패했습니다.' });
     }
 
-    if (action === 'getTeacherData') {
-      var currentCfg = readExamConfig_(cfgSheet);
-      var submissions = readAllSubmissions_(subSheet);
-      return jsonOutput_({ ok: true, config: currentCfg, submissions: submissions });
+    lock = LockService.getScriptLock();
+    lockAcquired = lock.tryLock(LOCK_WAIT_MS);
+    if (!lockAcquired) {
+      return jsonOutput_({
+        ok: false,
+        code: 'LOCK_BUSY',
+        retryable: true,
+        message: '다른 작업이 진행 중입니다. 잠시 후 다시 시도하세요.'
+      });
     }
 
     if (action === 'saveConfig') {
       var merged = mergeConfig_(body.config);
       setConfigValue_(cfgSheet, 'exam_config_json', JSON.stringify(merged));
+      invalidateConfigCache_();
       if (body.regradeExisting) {
         var regradeRes = regradeAllRows_(subSheet, merged);
         return jsonOutput_({
@@ -925,9 +1178,12 @@ function doPost(e) {
             bCfg,
             nextBo,
             bObj.exam_date,
-            bObj.attempt_num
+            bObj.attempt_num,
+            bObj.client_submission_id
           );
           subSheet.getRange(bi + 2, 1, 1, SUBMISSION_HEADERS.length).setValues([bNewRow]);
+          SpreadsheetApp.flush();
+          invalidateSubIndexCache_();
           return jsonOutput_({ ok: true, submission: rowToSubmissionObj_(bNewRow) });
         }
       }
@@ -963,9 +1219,12 @@ function doPost(e) {
             cfgNow,
             obj.blank_overrides,
             obj.exam_date,
-            obj.attempt_num
+            obj.attempt_num,
+            obj.client_submission_id
           );
           subSheet.getRange(idx + 2, 1, 1, SUBMISSION_HEADERS.length).setValues([newRow]);
+          SpreadsheetApp.flush();
+          invalidateSubIndexCache_();
           return jsonOutput_({ ok: true, submission: rowToSubmissionObj_(newRow) });
         }
       }
@@ -980,6 +1239,8 @@ function doPost(e) {
         for (var j = 0; j < ids.length; j++) {
           if (String(ids[j][0]) === delId) {
             subSheet.deleteRow(j + 2);
+            SpreadsheetApp.flush();
+            invalidateSubIndexCache_();
             return jsonOutput_({ ok: true });
           }
         }
@@ -993,6 +1254,7 @@ function doPost(e) {
         return jsonOutput_({ ok: false, code: 'INVALID_INPUT', message: '새 PIN 번호는 4자리 이상이어야 합니다.' });
       }
       setConfigValue_(cfgSheet, 'teacher_pin', nextPin);
+      invalidatePinCache_();
       return jsonOutput_({ ok: true });
     }
 
@@ -1000,10 +1262,12 @@ function doPost(e) {
   } catch (err) {
     return jsonOutput_({ ok: false, code: 'SERVER_ERROR', message: String(err && err.message ? err.message : err) });
   } finally {
-    try {
-      lock.releaseLock();
-    } catch (e) {
-      // ignore
+    if (lockAcquired && lock) {
+      try {
+        lock.releaseLock();
+      } catch (e) {
+        // ignore
+      }
     }
   }
 }
