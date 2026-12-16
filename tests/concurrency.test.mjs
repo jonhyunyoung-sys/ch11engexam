@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
-import { execSync } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -366,6 +365,7 @@ function createGasHarness(codeText, latency = { readMs: 75, writeMs: 165, flushM
     sheets,
     cacheStore,
     rpcLog,
+    lockView,
     getSubmissionsRows() {
       const sh = sheets.get('Submissions');
       if (!sh || sh.data.length < 2) return [];
@@ -420,30 +420,7 @@ test('after-fix Code.gs uses <= 3 Sheets RPCs inside ScriptLock on warm submitEx
   }
 });
 
-test('30 simultaneous unique student submissions succeed 30/30 with 0 duplicates and outperform before-fix baseline', async () => {
-  // Before-fix baseline from git HEAD
-  const prevCodeGs = execSync('git show HEAD:gas/Code.gs', { cwd: rootDir, encoding: 'utf8' });
-  const prevHarness = createGasHarness(prevCodeGs);
-  const prevWorkers = Array.from({ length: 30 }, () => prevHarness.spawnWorker());
-  let prevFailCount = 0;
-  try {
-    // Warm up schema first just like real classroom
-    await prevWorkers[0].call('doGet', { action: 'publicConfig' });
-    const prevResults = await Promise.all(
-      prevWorkers.map((w, idx) =>
-        w.call('doPost', {
-          action: 'submitExam',
-          payload: { grade: 6, classNum: 1, studentNum: idx + 1, answers: sampleAnswers(idx + 1) }
-        })
-      )
-    );
-    prevFailCount = prevResults.filter((r) => !r.body.ok).length;
-    assert.ok(prevFailCount > 0, 'Baseline before-fix should reproduce lock timeouts under 30 concurrent submits');
-  } finally {
-    await Promise.all(prevWorkers.map((w) => w.terminate()));
-  }
-
-  // After-fix verification with 30 concurrent workers
+test('30 simultaneous unique student submissions succeed 30/30 with 0 duplicates', async () => {
   const afterHarness = createGasHarness(currentCodeGs);
   const afterWorkers = Array.from({ length: 30 }, () => afterHarness.spawnWorker());
   try {
@@ -480,6 +457,55 @@ test('30 simultaneous unique student submissions succeed 30/30 with 0 duplicates
     assert.equal(teacherRes.body.submissions.length, 30);
   } finally {
     await Promise.all(afterWorkers.map((w) => w.terminate()));
+  }
+});
+
+test('submitExam returns retryable LOCK_BUSY when ScriptLock is held past LOCK_WAIT_MS', async () => {
+  const busyCode = currentCodeGs.replace('var LOCK_WAIT_MS = 25000;', 'var LOCK_WAIT_MS = 120;');
+  assert.notEqual(busyCode, currentCodeGs, 'Expected LOCK_WAIT_MS declaration in gas/Code.gs');
+
+  const harness = createGasHarness(busyCode);
+  const worker = harness.spawnWorker();
+  try {
+    // Warm up schema and config before simulating lock contention
+    await worker.call('doGet', { action: 'publicConfig' });
+
+    // Hold ScriptLock externally so tryLock(120) times out cleanly
+    Atomics.store(harness.lockView, 0, 1);
+    const busyRes = await worker.call('doPost', {
+      action: 'submitExam',
+      payload: {
+        grade: 6,
+        classNum: 1,
+        studentNum: 1,
+        clientSubmissionId: 'sub_busy_retry_1',
+        answers: sampleAnswers(1)
+      }
+    });
+    assert.equal(busyRes.body.ok, false);
+    assert.equal(busyRes.body.code, 'LOCK_BUSY');
+    assert.equal(busyRes.body.retryable, true);
+    assert.equal(harness.getSubmissionsRows().length, 0);
+
+    // Release lock and verify retry with same clientSubmissionId succeeds once
+    Atomics.store(harness.lockView, 0, 0);
+    Atomics.notify(harness.lockView, 0, 1);
+    const retryRes = await worker.call('doPost', {
+      action: 'submitExam',
+      payload: {
+        grade: 6,
+        classNum: 1,
+        studentNum: 1,
+        clientSubmissionId: 'sub_busy_retry_1',
+        answers: sampleAnswers(1)
+      }
+    });
+    assert.equal(retryRes.body.ok, true);
+    assert.equal(harness.getSubmissionsRows().length, 1);
+  } finally {
+    Atomics.store(harness.lockView, 0, 0);
+    Atomics.notify(harness.lockView, 0, 1);
+    await worker.terminate();
   }
 });
 
