@@ -110,3 +110,65 @@ test('buildExcelSheetsData returns 4 structured worksheets', () => {
   // Header + 6 questions + 12 blanks = 19 rows
   assert.equal(sheets['문항별_정답률분석'].length, 19);
 });
+
+test('damerauLevenshtein and detectTypoCandidate identify near-miss spelling and spacing typos', () => {
+  const opts = ExamData.DEFAULT_CONFIG.gradingOptions;
+  assert.equal(ExamData.damerauLevenshtein('hospital', 'hosptial'), 1);
+  assert.equal(ExamData.damerauLevenshtein('market', 'maket'), 1);
+
+  const t1 = ExamData.detectTypoCandidate('hosptial', 'hospital', opts);
+  assert.equal(t1.isCandidate, true);
+  assert.equal(t1.distance, 1);
+
+  const t2 = ExamData.detectTypoCandidate('maket', 'market', opts);
+  assert.equal(t2.isCandidate, true);
+  assert.equal(t2.distance, 1);
+
+  const t3 = ExamData.detectTypoCandidate('infront of', 'in front of', opts);
+  assert.equal(t3.isCandidate, true);
+  assert.equal(t3.distance, 0);
+  assert.equal(t3.reason, '띄어쓰기 차이');
+
+  const t4 = ExamData.detectTypoCandidate('hsptal', 'hospital', opts);
+  assert.equal(t4.isCandidate, true);
+  assert.equal(t4.distance, 2);
+
+  assert.equal(ExamData.detectTypoCandidate('pizza', 'hospital', opts), null);
+  assert.equal(ExamData.detectTypoCandidate('hospital', 'hospital', opts), null);
+});
+
+test('gradeSubmission supports blankOverrides accept/reject and collectTypoCandidates', () => {
+  const answers = {
+    q1: { place: '1', transport: 'a' },
+    q2: { place: '2', transport: 'b' },
+    q3: { place: '3', transport: 'c' },
+    q4: ['Bus', 'maket', 'behind'],
+    q5: ['Subway', 'get', 'off', 'school', 'infront of'],
+    q6: ['Bus', 'hosptial', 'between', 'and']
+  };
+
+  const base = ExamData.gradeSubmission(answers, ExamData.DEFAULT_CONFIG, {});
+  assert.equal(base.pendingTypoCount, 3);
+  assert.equal(base.questions.q4.score, 10);
+  assert.equal(base.questions.q5.score, 16);
+  assert.equal(base.questions.q6.score, 15);
+  assert.equal(base.score100, 86);
+
+  const accepted = ExamData.gradeSubmission(answers, ExamData.DEFAULT_CONFIG, {
+    'q4:1': 'accept',
+    'q5:4': 'accept',
+    'q6:1': 'reject'
+  });
+  assert.equal(accepted.pendingTypoCount, 0);
+  assert.equal(accepted.questions.q4.score, 15);
+  assert.equal(accepted.questions.q5.score, 20);
+  assert.equal(accepted.questions.q6.score, 15);
+  assert.equal(accepted.score100, 95);
+
+  const demo = ExamData.createDemoSubmissions(ExamData.DEFAULT_CONFIG);
+  const candidates = ExamData.collectTypoCandidates(demo, ExamData.DEFAULT_CONFIG);
+  assert.ok(candidates.length >= 3);
+  assert.ok(candidates.some((c) => c.studentText === 'maket'));
+  assert.ok(candidates.some((c) => c.studentText === 'hosptial'));
+  assert.ok(candidates.some((c) => c.studentText === 'infront of'));
+});

@@ -106,6 +106,7 @@
     examOpen: true,
     showScoreToStudent: false,
     duplicatePolicy: 'overwrite',
+    answerKeyConfigured: false,
     defaultGrade: 6,
     classes: [1, 2, 3, 4, 5, 6],
     maxStudentNum: 28,
@@ -151,6 +152,7 @@
 
     if (typeof partial.examOpen === 'boolean') base.examOpen = partial.examOpen;
     if (typeof partial.showScoreToStudent === 'boolean') base.showScoreToStudent = partial.showScoreToStudent;
+    if (typeof partial.answerKeyConfigured === 'boolean') base.answerKeyConfigured = partial.answerKeyConfigured;
     if (partial.duplicatePolicy === 'block' || partial.duplicatePolicy === 'overwrite') {
       base.duplicatePolicy = partial.duplicatePolicy;
     }
@@ -202,6 +204,7 @@
       examOpen: merged.examOpen,
       showScoreToStudent: merged.showScoreToStudent,
       duplicatePolicy: merged.duplicatePolicy,
+      answerKeyConfigured: merged.answerKeyConfigured,
       defaultGrade: merged.defaultGrade,
       classes: merged.classes,
       maxStudentNum: merged.maxStudentNum,
@@ -239,6 +242,92 @@
     return candidates.indexOf(normStudent) !== -1;
   }
 
+  function damerauLevenshtein(a, b) {
+    var s = String(a || '');
+    var t = String(b || '');
+    var m = s.length;
+    var n = t.length;
+    if (m === 0) return n;
+    if (n === 0) return m;
+    var dp = [];
+    for (var i = 0; i <= m; i += 1) {
+      dp[i] = new Array(n + 1);
+      dp[i][0] = i;
+    }
+    for (var j = 0; j <= n; j += 1) {
+      dp[0][j] = j;
+    }
+    for (var i2 = 1; i2 <= m; i2 += 1) {
+      for (var j2 = 1; j2 <= n; j2 += 1) {
+        var cost = s.charAt(i2 - 1) === t.charAt(j2 - 1) ? 0 : 1;
+        var val = Math.min(
+          dp[i2 - 1][j2] + 1,
+          dp[i2][j2 - 1] + 1,
+          dp[i2 - 1][j2 - 1] + cost
+        );
+        if (
+          i2 > 1 &&
+          j2 > 1 &&
+          s.charAt(i2 - 1) === t.charAt(j2 - 2) &&
+          s.charAt(i2 - 2) === t.charAt(j2 - 1)
+        ) {
+          val = Math.min(val, dp[i2 - 2][j2 - 2] + cost);
+        }
+        dp[i2][j2] = val;
+      }
+    }
+    return dp[m][n];
+  }
+
+  function detectTypoCandidate(studentVal, acceptedSpec, options) {
+    var opts = Object.assign(
+      { ignoreCase: true, ignoreSpaces: false, stripEdgePunctuation: true },
+      options || {}
+    );
+    var normStudent = normalizeText(studentVal, opts);
+    if (!normStudent || isBlankCorrect(studentVal, acceptedSpec, opts)) return null;
+
+    var rawParts = String(acceptedSpec || '')
+      .split('|')
+      .map(function (p) { return p.trim(); })
+      .filter(Boolean);
+
+    var studentNoSpace = normStudent.replace(/\s+/g, '');
+    var best = null;
+
+    for (var i = 0; i < rawParts.length; i += 1) {
+      var rawCand = rawParts[i];
+      var normCand = normalizeText(rawCand, opts);
+      if (!normCand) continue;
+      var candNoSpace = normCand.replace(/\s+/g, '');
+
+      if (studentNoSpace && studentNoSpace === candNoSpace) {
+        return {
+          isCandidate: true,
+          distance: 0,
+          reason: '띄어쓰기 차이',
+          closestAnswer: rawCand
+        };
+      }
+
+      var dist = damerauLevenshtein(normStudent, normCand);
+      var qualifies =
+        (normCand.length >= 3 && dist === 1) ||
+        (normCand.length >= 6 && dist === 2);
+
+      if (qualifies && (!best || dist < best.distance)) {
+        best = {
+          isCandidate: true,
+          distance: dist,
+          reason: '철자 ' + dist + '글자 차이',
+          closestAnswer: rawCand
+        };
+      }
+    }
+
+    return best;
+  }
+
   function classifyLevel(score100, levels) {
     var lv = levels || DEFAULT_CONFIG.levels;
     var val = Number(score100) || 0;
@@ -274,14 +363,16 @@
     };
   }
 
-  function gradeSubmission(answers, config) {
+  function gradeSubmission(answers, config, blankOverrides) {
     var cfg = mergeConfig(config);
     var ans = normalizeStudentAnswers(answers);
+    var overrides = blankOverrides && typeof blankOverrides === 'object' ? blankOverrides : {};
     var opts = cfg.gradingOptions;
     var partial = Boolean(opts.allowPartialCredit);
     var questions = {};
     var rawScore = 0;
     var maxScore = 0;
+    var pendingTypoCount = 0;
 
     ['q1', 'q2', 'q3'].forEach(function (qk) {
       var qMax = Number(cfg.points[qk]) || 0;
@@ -325,12 +416,24 @@
       var keyArr = cfg.answerKey[qk];
       var totalBlanks = keyArr.length;
       var blankResults = [];
+      var blankMeta = [];
       var correctCount = 0;
 
       for (var i = 0; i < totalBlanks; i += 1) {
-        var ok = isBlankCorrect(stArr[i], keyArr[i], opts);
+        var bKey = qk + ':' + i;
+        var decision = overrides[bKey] === 'accept' ? 'accept' : (overrides[bKey] === 'reject' ? 'reject' : '');
+        var autoOk = isBlankCorrect(stArr[i], keyArr[i], opts);
+        var ok = decision === 'accept' ? true : (decision === 'reject' ? false : autoOk);
+        var typo = !ok && decision !== 'reject' ? detectTypoCandidate(stArr[i], keyArr[i], opts) : null;
+        if (typo) pendingTypoCount += 1;
         if (ok) correctCount += 1;
         blankResults.push(ok);
+        blankMeta.push({
+          autoOk: autoOk,
+          ok: ok,
+          decision: decision,
+          typo: typo
+        });
       }
 
       var score = 0;
@@ -353,7 +456,8 @@
         details: {
           correctCount: correctCount,
           totalBlanks: totalBlanks,
-          blanks: blankResults
+          blanks: blankResults,
+          blankMeta: blankMeta
         }
       };
     });
@@ -368,6 +472,7 @@
       maxScore: maxScore,
       score100: score100,
       level: level,
+      pendingTypoCount: pendingTypoCount,
       questions: questions
     };
   }
@@ -400,10 +505,53 @@
   }
 
   function ensureSubmissionGrading(sub, config) {
-    if (sub && sub.grading && sub.grading.questions) {
+    if (
+      sub &&
+      sub.grading &&
+      sub.grading.questions &&
+      sub.grading.questions.q4 &&
+      sub.grading.questions.q4.details &&
+      Array.isArray(sub.grading.questions.q4.details.blankMeta)
+    ) {
       return sub.grading;
     }
-    return gradeSubmission(sub ? sub.answers : {}, config);
+    return gradeSubmission(sub ? sub.answers : {}, config, sub ? sub.blank_overrides : {});
+  }
+
+  function collectTypoCandidates(submissions, config) {
+    var cfg = mergeConfig(config);
+    var list = Array.isArray(submissions) ? submissions : [];
+    var items = [];
+    list.forEach(function (sub) {
+      var ans = normalizeStudentAnswers(sub.answers);
+      var g = ensureSubmissionGrading(sub, cfg);
+      DIALOGUE_QUESTIONS.forEach(function (dq) {
+        var qg = g.questions[dq.id];
+        if (!qg || !qg.details || !Array.isArray(qg.details.blankMeta)) return;
+        for (var i = 0; i < dq.blankLabels.length; i += 1) {
+          var meta = qg.details.blankMeta[i];
+          if (meta && meta.typo && !meta.ok && meta.decision !== 'reject') {
+            items.push({
+              submissionId: sub.submission_id,
+              grade: Number(sub.grade),
+              classNum: Number(sub.class_num),
+              studentNum: Number(sub.student_num),
+              questionId: dq.id,
+              questionNum: dq.num,
+              blankIndex: i,
+              blankKey: dq.id + ':' + i,
+              blankLabel: dq.blankLabels[i],
+              studentText: ans[dq.id][i],
+              expectedSpec: cfg.answerKey[dq.id][i],
+              closestAnswer: meta.typo.closestAnswer,
+              reason: meta.typo.reason,
+              distance: meta.typo.distance
+            });
+          }
+        }
+      });
+    });
+    return items;
   }
 
   function computeAnalytics(submissions, config, filterClass) {
@@ -554,7 +702,11 @@
         filtered.forEach(function (s) {
           var ans = normalizeStudentAnswers(s.answers);
           var val = ans[dq.id][i];
-          var ok = isBlankCorrect(val, keyArr[i], cfg.gradingOptions);
+          var g = ensureSubmissionGrading(s, cfg);
+          var qg = g.questions[dq.id];
+          var ok = qg && qg.details && Array.isArray(qg.details.blanks)
+            ? Boolean(qg.details.blanks[i])
+            : isBlankCorrect(val, keyArr[i], cfg.gradingOptions);
           if (ok) {
             correctCnt += 1;
           } else {
@@ -807,7 +959,7 @@
         q5: item.q5,
         q6: item.q6
       };
-      var g = gradeSubmission(answers, cfg);
+      var g = gradeSubmission(answers, cfg, {});
       return {
         submission_id: 'demo-' + (idx + 1),
         submitted_at: '2026-12-16 10:' + String(10 + idx).padStart(2, '0') + ':00',
@@ -821,6 +973,7 @@
         level: g.level,
         override_score: '',
         teacher_note: '',
+        blank_overrides: {},
         answers: answers,
         grading: g
       };
@@ -837,9 +990,13 @@
     stripPublicConfig: stripPublicConfig,
     normalizeText: normalizeText,
     isBlankCorrect: isBlankCorrect,
+    damerauLevenshtein: damerauLevenshtein,
+    detectTypoCandidate: detectTypoCandidate,
     classifyLevel: classifyLevel,
     normalizeStudentAnswers: normalizeStudentAnswers,
     gradeSubmission: gradeSubmission,
+    ensureSubmissionGrading: ensureSubmissionGrading,
+    collectTypoCandidates: collectTypoCandidates,
     getEffectiveScore100: getEffectiveScore100,
     getEffectiveLevel: getEffectiveLevel,
     getPlaceLabel: getPlaceLabel,

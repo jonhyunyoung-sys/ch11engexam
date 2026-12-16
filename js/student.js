@@ -58,7 +58,6 @@
     colPlaces: document.getElementById('colPlaces'),
     colTransports: document.getElementById('colTransports'),
     matchingActiveBadge: document.getElementById('matchingActiveBadge'),
-    matchSummaryGrid: document.getElementById('matchSummaryGrid'),
     clearAllMatchingBtn: document.getElementById('clearAllMatchingBtn'),
 
     refTableHead: document.getElementById('refTableHead'),
@@ -214,77 +213,7 @@
       imgEl.addEventListener('load', drawMatchingLines);
     });
 
-    renderMatchSummaryCards();
     updateMatchingVisuals();
-  }
-
-  function renderMatchSummaryCards() {
-    var placesOpts = '<option value="">목적지 선택</option>' +
-      ExamData.MATCHING_ITEMS.places.map(function (p) {
-        return '<option value="' + p.id + '">' + p.symbol + ' ' + p.name + '</option>';
-      }).join('');
-
-    var transportOpts = '<option value="">교통수단 선택</option>' +
-      ExamData.MATCHING_ITEMS.transports.map(function (t) {
-        return '<option value="' + t.id + '">' + t.symbol + ' ' + t.name + '</option>';
-      }).join('');
-
-    els.matchSummaryGrid.innerHTML = ExamData.MATCHING_ITEMS.students
-      .map(function (st) {
-        var qk = 'q' + st.id;
-        var val = state.answers[qk];
-        return (
-          '<div class="match-summary-card" style="border-top: 4px solid ' + st.color + ';">' +
-            '<div class="match-summary-head">' +
-              '<span><span class="student-dot" style="background:' + st.color + ';"></span>' + st.label + '번 학생 연결</span>' +
-              '<button type="button" class="unlock-link clear-student-match" data-student="' + st.id + '">지우기</button>' +
-            '</div>' +
-            '<div class="match-quick-selects">' +
-              '<select aria-label="' + st.label + '번 목적지 선택" class="quick-place-select" data-student="' + st.id + '">' + placesOpts + '</select>' +
-              '<select aria-label="' + st.label + '번 교통수단 선택" class="quick-transport-select" data-student="' + st.id + '">' + transportOpts + '</select>' +
-            '</div>' +
-            '<div class="helper-text" id="match-status-' + st.id + '" style="margin:0; font-weight:600;">' +
-              formatMatchSummaryText(val) +
-            '</div>' +
-          '</div>'
-        );
-      })
-      .join('');
-
-    // Sync select values and attach events
-    ExamData.MATCHING_ITEMS.students.forEach(function (st) {
-      var qk = 'q' + st.id;
-      var pSel = els.matchSummaryGrid.querySelector('.quick-place-select[data-student="' + st.id + '"]');
-      var tSel = els.matchSummaryGrid.querySelector('.quick-transport-select[data-student="' + st.id + '"]');
-      pSel.value = state.answers[qk].place || '';
-      tSel.value = state.answers[qk].transport || '';
-
-      pSel.addEventListener('change', function () {
-        state.answers[qk].place = pSel.value;
-        state.activeStudentId = st.id;
-        updateMatchingVisuals();
-      });
-      tSel.addEventListener('change', function () {
-        state.answers[qk].transport = tSel.value;
-        state.activeStudentId = st.id;
-        updateMatchingVisuals();
-      });
-    });
-
-    els.matchSummaryGrid.querySelectorAll('.clear-student-match').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        var sid = btn.getAttribute('data-student');
-        state.answers['q' + sid] = { place: '', transport: '' };
-        if (state.activeStudentId === sid) state.activeStudentId = null;
-        updateMatchingVisuals();
-      });
-    });
-  }
-
-  function formatMatchSummaryText(val) {
-    var pTxt = val.place ? ExamData.getPlaceLabel(val.place) : '목적지 미선택';
-    var tTxt = val.transport ? ExamData.getTransportLabel(val.transport) : '교통수단 미선택';
-    return pTxt + ' → ' + tTxt;
   }
 
   function updateMatchingVisuals() {
@@ -308,18 +237,6 @@
       if (col === 'student' && (state.answers['q' + id].place || state.answers['q' + id].transport)) {
         node.classList.add('is-connected-' + id);
       }
-    });
-
-    // Update summary cards & dropdowns
-    ExamData.MATCHING_ITEMS.students.forEach(function (st) {
-      var qk = 'q' + st.id;
-      var val = state.answers[qk];
-      var pSel = els.matchSummaryGrid.querySelector('.quick-place-select[data-student="' + st.id + '"]');
-      var tSel = els.matchSummaryGrid.querySelector('.quick-transport-select[data-student="' + st.id + '"]');
-      var statusEl = document.getElementById('match-status-' + st.id);
-      if (pSel) pSel.value = val.place || '';
-      if (tSel) tSel.value = val.transport || '';
-      if (statusEl) statusEl.textContent = formatMatchSummaryText(val);
     });
 
     drawMatchingLines();
@@ -406,7 +323,8 @@
           return;
         }
       }
-      state.answers['q' + state.activeStudentId].place = id;
+      var placeKey = 'q' + state.activeStudentId;
+      state.answers[placeKey].place = state.answers[placeKey].place === id ? '' : id;
       updateMatchingVisuals();
       return;
     }
@@ -424,7 +342,7 @@
         }
       }
       var qk = 'q' + state.activeStudentId;
-      state.answers[qk].transport = id;
+      state.answers[qk].transport = state.answers[qk].transport === id ? '' : id;
       // Auto-advance to next incomplete student if current student now has both
       if (state.answers[qk].place && state.answers[qk].transport) {
         var nextEmpty = ExamData.MATCHING_ITEMS.students.find(function (s) {
@@ -567,14 +485,19 @@
             blankIndex += 1;
             var label = dq.blankLabels[idx] || dq.num + '번 빈칸';
             var widthClass = 'blank-' + (seg.width || 'md');
+            var randName = 'ans_blank_' + dq.id + '_' + idx + '_' + Math.random().toString(36).slice(2, 7);
             return (
               '<input type="text" ' +
+                'name="' + randName + '" ' +
                 'class="blank-input ' + widthClass + '" ' +
                 'data-qid="' + dq.id + '" ' +
                 'data-bidx="' + idx + '" ' +
                 'aria-label="' + escapeHtml(label) + '" ' +
+                'aria-autocomplete="none" ' +
                 'placeholder="" ' +
-                'autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />'
+                'autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" ' +
+                'data-gramm="false" data-gramm_editor="false" data-enable-grammarly="false" data-ms-editor="false" ' +
+                'enterkeyhint="next" />'
             );
           })
           .join('');
@@ -594,7 +517,45 @@
 
     var inputs = Array.from(els.dialogueList.querySelectorAll('.blank-input'));
     inputs.forEach(function (inp, flatIdx) {
+      inp._lastValidValue = '';
+
+      inp.addEventListener('paste', function (e) {
+        e.preventDefault();
+        showToast('붙여넣기는 사용할 수 없습니다. 직접 입력해 주세요.', 'error');
+      });
+
+      inp.addEventListener('drop', function (e) {
+        e.preventDefault();
+      });
+
+      inp.addEventListener('contextmenu', function (e) {
+        e.preventDefault();
+      });
+
+      inp.addEventListener('beforeinput', function (e) {
+        if (
+          e.inputType === 'insertReplacementText' ||
+          e.inputType === 'insertFromPaste' ||
+          e.inputType === 'insertFromDrop'
+        ) {
+          e.preventDefault();
+          showToast('키보드 자동완성·붙여넣기 대신 직접 입력해 주세요.', 'error');
+          return;
+        }
+        if (e.inputType === 'insertText' && e.data && e.data.length > 1) {
+          e.preventDefault();
+          showToast('단어 자동완성 대신 한 글자씩 직접 입력해 주세요.', 'error');
+        }
+      });
+
       inp.addEventListener('input', function () {
+        var prev = inp._lastValidValue || '';
+        if (inp.value.length - prev.length >= 2) {
+          inp.value = prev;
+          showToast('키보드 자동완성 대신 알파벳을 직접 입력해 주세요.', 'error');
+          return;
+        }
+        inp._lastValidValue = inp.value;
         var qid = inp.getAttribute('data-qid');
         var bidx = Number(inp.getAttribute('data-bidx'));
         state.answers[qid][bidx] = inp.value;
@@ -795,6 +756,7 @@
     state.activeStudentId = null;
     els.dialogueList.querySelectorAll('.blank-input').forEach(function (inp) {
       inp.value = '';
+      inp._lastValidValue = '';
       inp.classList.remove('is-filled');
     });
     updateDialogueBadges();

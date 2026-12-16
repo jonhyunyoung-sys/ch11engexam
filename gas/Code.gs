@@ -41,7 +41,8 @@ var SUBMISSION_HEADERS = [
   'answers_json',
   'grading_json',
   'override_score',
-  'teacher_note'
+  'teacher_note',
+  'blank_overrides_json'
 ];
 
 function getDefaultConfig_() {
@@ -49,6 +50,7 @@ function getDefaultConfig_() {
     examOpen: true,
     showScoreToStudent: false,
     duplicatePolicy: 'overwrite',
+    answerKeyConfigured: false,
     defaultGrade: 6,
     classes: [1, 2, 3, 4, 5, 6],
     maxStudentNum: 28,
@@ -87,6 +89,7 @@ function mergeConfig_(partial) {
 
   if (typeof partial.examOpen === 'boolean') base.examOpen = partial.examOpen;
   if (typeof partial.showScoreToStudent === 'boolean') base.showScoreToStudent = partial.showScoreToStudent;
+  if (typeof partial.answerKeyConfigured === 'boolean') base.answerKeyConfigured = partial.answerKeyConfigured;
   if (partial.duplicatePolicy === 'block' || partial.duplicatePolicy === 'overwrite') {
     base.duplicatePolicy = partial.duplicatePolicy;
   }
@@ -151,6 +154,7 @@ function stripPublicConfig_(config) {
     examOpen: cfg.examOpen,
     showScoreToStudent: cfg.showScoreToStudent,
     duplicatePolicy: cfg.duplicatePolicy,
+    answerKeyConfigured: cfg.answerKeyConfigured,
     defaultGrade: cfg.defaultGrade,
     classes: cfg.classes,
     maxStudentNum: cfg.maxStudentNum,
@@ -192,6 +196,10 @@ function ensureSheets_() {
   } else if (subSheet.getLastRow() < 1) {
     subSheet.getRange(1, 1, 1, SUBMISSION_HEADERS.length).setValues([SUBMISSION_HEADERS]).setFontWeight('bold');
     subSheet.setFrozenRows(1);
+  } else if (subSheet.getLastColumn() < SUBMISSION_HEADERS.length) {
+    var existingCols = subSheet.getLastColumn();
+    var missingHeaders = SUBMISSION_HEADERS.slice(existingCols);
+    subSheet.getRange(1, existingCols + 1, 1, missingHeaders.length).setValues([missingHeaders]).setFontWeight('bold');
   }
 
   return { ss: ss, cfgSheet: cfgSheet, subSheet: subSheet };
@@ -283,6 +291,58 @@ function isBlankCorrect_(studentVal, acceptedSpec, options) {
   return false;
 }
 
+function damerauLevenshtein_(a, b) {
+  var s = String(a || '');
+  var t = String(b || '');
+  var m = s.length;
+  var n = t.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  var dp = [];
+  for (var i = 0; i <= m; i++) {
+    dp[i] = new Array(n + 1);
+    dp[i][0] = i;
+  }
+  for (var j = 0; j <= n; j++) {
+    dp[0][j] = j;
+  }
+  for (var i2 = 1; i2 <= m; i2++) {
+    for (var j2 = 1; j2 <= n; j2++) {
+      var cost = s.charAt(i2 - 1) === t.charAt(j2 - 1) ? 0 : 1;
+      var val = Math.min(dp[i2 - 1][j2] + 1, dp[i2][j2 - 1] + 1, dp[i2 - 1][j2 - 1] + cost);
+      if (i2 > 1 && j2 > 1 && s.charAt(i2 - 1) === t.charAt(j2 - 2) && s.charAt(i2 - 2) === t.charAt(j2 - 1)) {
+        val = Math.min(val, dp[i2 - 2][j2 - 2] + cost);
+      }
+      dp[i2][j2] = val;
+    }
+  }
+  return dp[m][n];
+}
+
+function detectTypoCandidate_(studentVal, acceptedSpec, options) {
+  var normStudent = normalizeText_(studentVal, options);
+  if (!normStudent || isBlankCorrect_(studentVal, acceptedSpec, options)) return null;
+  var rawParts = String(acceptedSpec || '').split('|');
+  var studentNoSpace = normStudent.replace(/\s+/g, '');
+  var best = null;
+  for (var i = 0; i < rawParts.length; i++) {
+    var rawCand = String(rawParts[i] || '').trim();
+    if (!rawCand) continue;
+    var normCand = normalizeText_(rawCand, options);
+    if (!normCand) continue;
+    if (studentNoSpace && studentNoSpace === normCand.replace(/\s+/g, '')) {
+      return { isCandidate: true, distance: 0, reason: '띄어쓰기 차이', closestAnswer: rawCand };
+    }
+    var dist = damerauLevenshtein_(normStudent, normCand);
+    if ((normCand.length >= 3 && dist === 1) || (normCand.length >= 6 && dist === 2)) {
+      if (!best || dist < best.distance) {
+        best = { isCandidate: true, distance: dist, reason: '철자 ' + dist + '글자 차이', closestAnswer: rawCand };
+      }
+    }
+  }
+  return best;
+}
+
 function classifyLevel_(score100, levels) {
   var lv = levels || { high: 80, mid: 60 };
   var val = Number(score100) || 0;
@@ -315,14 +375,16 @@ function normalizeAnswers_(answers) {
   };
 }
 
-function gradeSubmission_(answers, config) {
+function gradeSubmission_(answers, config, blankOverrides) {
   var cfg = mergeConfig_(config);
   var ans = normalizeAnswers_(answers);
+  var overrides = blankOverrides && typeof blankOverrides === 'object' ? blankOverrides : {};
   var opts = cfg.gradingOptions;
   var partial = Boolean(opts.allowPartialCredit);
   var questions = {};
   var rawScore = 0;
   var maxScore = 0;
+  var pendingTypoCount = 0;
 
   ['q1', 'q2', 'q3'].forEach(function (qk) {
     var qMax = Number(cfg.points[qk]) || 0;
@@ -362,11 +424,23 @@ function gradeSubmission_(answers, config) {
     var keyArr = cfg.answerKey[qk];
     var totalBlanks = keyArr.length;
     var blankResults = [];
+    var blankMeta = [];
     var correctCount = 0;
     for (var i = 0; i < totalBlanks; i++) {
-      var ok = isBlankCorrect_(stArr[i], keyArr[i], opts);
+      var bKey = qk + ':' + i;
+      var decision = overrides[bKey] === 'accept' ? 'accept' : (overrides[bKey] === 'reject' ? 'reject' : '');
+      var autoOk = isBlankCorrect_(stArr[i], keyArr[i], opts);
+      var ok = decision === 'accept' ? true : (decision === 'reject' ? false : autoOk);
+      var typo = !ok && decision !== 'reject' ? detectTypoCandidate_(stArr[i], keyArr[i], opts) : null;
+      if (typo) pendingTypoCount += 1;
       if (ok) correctCount += 1;
       blankResults.push(ok);
+      blankMeta.push({
+        autoOk: autoOk,
+        ok: ok,
+        decision: decision,
+        typo: typo
+      });
     }
     var score = 0;
     var status = 'X';
@@ -385,7 +459,8 @@ function gradeSubmission_(answers, config) {
       details: {
         correctCount: correctCount,
         totalBlanks: totalBlanks,
-        blanks: blankResults
+        blanks: blankResults,
+        blankMeta: blankMeta
       }
     };
   });
@@ -400,6 +475,7 @@ function gradeSubmission_(answers, config) {
     maxScore: maxScore,
     score100: score100,
     level: level,
+    pendingTypoCount: pendingTypoCount,
     questions: questions
   };
 }
@@ -407,6 +483,7 @@ function gradeSubmission_(answers, config) {
 function rowToSubmissionObj_(row) {
   var answers = {};
   var grading = null;
+  var blankOverrides = {};
   try {
     answers = JSON.parse(row[22] || '{}');
   } catch (e) {
@@ -416,6 +493,12 @@ function rowToSubmissionObj_(row) {
     grading = JSON.parse(row[23] || 'null');
   } catch (e) {
     grading = null;
+  }
+  try {
+    blankOverrides = JSON.parse(row[26] || '{}');
+    if (!blankOverrides || typeof blankOverrides !== 'object') blankOverrides = {};
+  } catch (e) {
+    blankOverrides = {};
   }
   var overrideVal = row[24];
   var hasOverride = overrideVal !== '' && overrideVal !== null && overrideVal !== undefined;
@@ -432,6 +515,7 @@ function rowToSubmissionObj_(row) {
     level: String(row[9] || '하'),
     override_score: hasOverride ? Number(overrideVal) : '',
     teacher_note: String(row[25] || ''),
+    blank_overrides: blankOverrides,
     answers: answers,
     grading: grading
   };
@@ -449,10 +533,11 @@ function readAllSubmissions_(subSheet) {
   return list;
 }
 
-function buildSubmissionRow_(subId, submittedAt, grade, classNum, studentNum, answers, grading, overrideScore, teacherNote, config) {
+function buildSubmissionRow_(subId, submittedAt, grade, classNum, studentNum, answers, grading, overrideScore, teacherNote, config, blankOverrides) {
   var hasOverride = overrideScore !== '' && overrideScore !== null && overrideScore !== undefined && isFinite(Number(overrideScore));
   var finalScore = hasOverride ? round1_(Number(overrideScore)) : grading.score100;
   var level = classifyLevel_(finalScore, config.levels);
+  var bo = blankOverrides && typeof blankOverrides === 'object' ? blankOverrides : {};
   return [
     subId,
     submittedAt,
@@ -479,8 +564,47 @@ function buildSubmissionRow_(subId, submittedAt, grade, classNum, studentNum, an
     JSON.stringify(answers),
     JSON.stringify(grading),
     hasOverride ? round1_(Number(overrideScore)) : '',
-    String(teacherNote || '')
+    String(teacherNote || ''),
+    JSON.stringify(bo)
   ];
+}
+
+function regradeAllRows_(subSheet, cfgForRegrade) {
+  var lastR = subSheet.getLastRow();
+  var updatedCount = 0;
+  if (lastR >= 2) {
+    var rows = subSheet.getRange(2, 1, lastR - 1, SUBMISSION_HEADERS.length).getValues();
+    var updatedRows = [];
+    for (var r = 0; r < rows.length; r++) {
+      var subObj = rowToSubmissionObj_(rows[r]);
+      if (!subObj.submission_id) {
+        updatedRows.push(rows[r]);
+        continue;
+      }
+      var newGrading = gradeSubmission_(subObj.answers, cfgForRegrade, subObj.blank_overrides);
+      updatedRows.push(
+        buildSubmissionRow_(
+          subObj.submission_id,
+          subObj.submitted_at,
+          subObj.grade,
+          subObj.class_num,
+          subObj.student_num,
+          subObj.answers,
+          newGrading,
+          subObj.override_score,
+          subObj.teacher_note,
+          cfgForRegrade,
+          subObj.blank_overrides
+        )
+      );
+      updatedCount += 1;
+    }
+    subSheet.getRange(2, 1, updatedRows.length, SUBMISSION_HEADERS.length).setValues(updatedRows);
+  }
+  return {
+    updatedCount: updatedCount,
+    submissions: readAllSubmissions_(subSheet)
+  };
 }
 
 function doGet(e) {
@@ -542,7 +666,7 @@ function doPost(e) {
       }
 
       var answers = normalizeAnswers_(payload.answers);
-      var grading = gradeSubmission_(answers, cfg);
+      var grading = gradeSubmission_(answers, cfg, {});
       var ts = nowString_();
 
       var lastRow = subSheet.getLastRow();
@@ -572,7 +696,7 @@ function doPost(e) {
       }
 
       var subId = existingSubId || Utilities.getUuid();
-      var rowData = buildSubmissionRow_(subId, ts, grade, classNum, studentNum, answers, grading, '', '', cfg);
+      var rowData = buildSubmissionRow_(subId, ts, grade, classNum, studentNum, answers, grading, '', '', cfg, {});
 
       if (existingRowIndex !== -1) {
         subSheet.getRange(existingRowIndex, 1, 1, SUBMISSION_HEADERS.length).setValues([rowData]);
@@ -611,46 +735,66 @@ function doPost(e) {
     if (action === 'saveConfig') {
       var merged = mergeConfig_(body.config);
       setConfigValue_(cfgSheet, 'exam_config_json', JSON.stringify(merged));
+      if (body.regradeExisting) {
+        var regradeRes = regradeAllRows_(subSheet, merged);
+        return jsonOutput_({
+          ok: true,
+          config: merged,
+          updatedCount: regradeRes.updatedCount,
+          submissions: regradeRes.submissions
+        });
+      }
       return jsonOutput_({ ok: true, config: merged });
     }
 
     if (action === 'regradeAll') {
       var cfgForRegrade = readExamConfig_(cfgSheet);
-      var lastR = subSheet.getLastRow();
-      var updatedCount = 0;
-      if (lastR >= 2) {
-        var rows = subSheet.getRange(2, 1, lastR - 1, SUBMISSION_HEADERS.length).getValues();
-        var updatedRows = [];
-        for (var r = 0; r < rows.length; r++) {
-          var subObj = rowToSubmissionObj_(rows[r]);
-          if (!subObj.submission_id) {
-            updatedRows.push(rows[r]);
-            continue;
-          }
-          var newGrading = gradeSubmission_(subObj.answers, cfgForRegrade);
-          updatedRows.push(
-            buildSubmissionRow_(
-              subObj.submission_id,
-              subObj.submitted_at,
-              subObj.grade,
-              subObj.class_num,
-              subObj.student_num,
-              subObj.answers,
-              newGrading,
-              subObj.override_score,
-              subObj.teacher_note,
-              cfgForRegrade
-            )
-          );
-          updatedCount += 1;
-        }
-        subSheet.getRange(2, 1, updatedRows.length, SUBMISSION_HEADERS.length).setValues(updatedRows);
-      }
+      var resAll = regradeAllRows_(subSheet, cfgForRegrade);
       return jsonOutput_({
         ok: true,
-        updatedCount: updatedCount,
-        submissions: readAllSubmissions_(subSheet)
+        updatedCount: resAll.updatedCount,
+        submissions: resAll.submissions
       });
+    }
+
+    if (action === 'saveBlankDecision') {
+      var bTargetId = String(body.submissionId || '').trim();
+      var blankKey = String(body.blankKey || '').trim();
+      var decision = body.decision === 'accept' ? 'accept' : (body.decision === 'reject' ? 'reject' : '');
+      var bLastRow = subSheet.getLastRow();
+      if (bLastRow < 2 || !bTargetId || !blankKey) {
+        return jsonOutput_({ ok: false, code: 'NOT_FOUND', message: '제출 내역 또는 빈칸 정보를 찾을 수 없습니다.' });
+      }
+      var bRows = subSheet.getRange(2, 1, bLastRow - 1, SUBMISSION_HEADERS.length).getValues();
+      var bCfg = readExamConfig_(cfgSheet);
+      for (var bi = 0; bi < bRows.length; bi++) {
+        if (String(bRows[bi][0]) === bTargetId) {
+          var bObj = rowToSubmissionObj_(bRows[bi]);
+          var nextBo = bObj.blank_overrides && typeof bObj.blank_overrides === 'object' ? bObj.blank_overrides : {};
+          if (decision) {
+            nextBo[blankKey] = decision;
+          } else {
+            delete nextBo[blankKey];
+          }
+          var bGrading = gradeSubmission_(bObj.answers, bCfg, nextBo);
+          var bNewRow = buildSubmissionRow_(
+            bObj.submission_id,
+            bObj.submitted_at,
+            bObj.grade,
+            bObj.class_num,
+            bObj.student_num,
+            bObj.answers,
+            bGrading,
+            bObj.override_score,
+            bObj.teacher_note,
+            bCfg,
+            nextBo
+          );
+          subSheet.getRange(bi + 2, 1, 1, SUBMISSION_HEADERS.length).setValues([bNewRow]);
+          return jsonOutput_({ ok: true, submission: rowToSubmissionObj_(bNewRow) });
+        }
+      }
+      return jsonOutput_({ ok: false, code: 'NOT_FOUND', message: '제출 내역을 찾을 수 없습니다.' });
     }
 
     if (action === 'updateOverride') {
@@ -664,7 +808,7 @@ function doPost(e) {
       for (var idx = 0; idx < allRows.length; idx++) {
         if (String(allRows[idx][0]) === targetId) {
           var obj = rowToSubmissionObj_(allRows[idx]);
-          var gObj = obj.grading || gradeSubmission_(obj.answers, cfgNow);
+          var gObj = obj.grading || gradeSubmission_(obj.answers, cfgNow, obj.blank_overrides);
           var ovVal = body.overrideScore === '' || body.overrideScore === null || body.overrideScore === undefined ? '' : Number(body.overrideScore);
           if (ovVal !== '' && (!isFinite(ovVal) || ovVal < 0 || ovVal > 100)) {
             return jsonOutput_({ ok: false, code: 'INVALID_INPUT', message: '조정 점수는 0~100 사이여야 합니다.' });
@@ -679,7 +823,8 @@ function doPost(e) {
             gObj,
             ovVal,
             body.teacherNote,
-            cfgNow
+            cfgNow,
+            obj.blank_overrides
           );
           subSheet.getRange(idx + 2, 1, 1, SUBMISSION_HEADERS.length).setValues([newRow]);
           return jsonOutput_({ ok: true, submission: rowToSubmissionObj_(newRow) });

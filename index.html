@@ -134,9 +134,6 @@
             </div>
           </div>
         </div>
-
-        <!-- Color-coded per-student summary + accessible quick selects -->
-        <div id="matchSummaryGrid" class="match-summary-grid"></div>
       </section>
 
       <!-- Part 2: [4~6] Table + Dialogue Blanks -->
@@ -160,7 +157,9 @@
             </table>
           </div>
 
-          <div id="dialogueList" class="dialogue-list"></div>
+          <form id="part2Form" autocomplete="off" novalidate onsubmit="return false;">
+            <div id="dialogueList" class="dialogue-list"></div>
+          </form>
         </div>
       </section>
     </main>

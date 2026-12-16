@@ -24,6 +24,8 @@
     dashboardSection: document.getElementById('dashboardSection'),
     demoBanner: document.getElementById('demoBanner'),
     exitDemoBtn: document.getElementById('exitDemoBtn'),
+    answerKeyStatusBanner: document.getElementById('answerKeyStatusBanner'),
+    goAnswerTabBtn: document.getElementById('goAnswerTabBtn'),
 
     loginGasUrl: document.getElementById('loginGasUrl'),
     loginPin: document.getElementById('loginPin'),
@@ -43,6 +45,7 @@
     qrGrid: document.getElementById('qrGrid'),
 
     totalPointsBadge: document.getElementById('totalPointsBadge'),
+    answerConfiguredBadge: document.getElementById('answerConfiguredBadge'),
     keyMatchingGrid: document.getElementById('keyMatchingGrid'),
     keyDialogueEditor: document.getElementById('keyDialogueEditor'),
     optPartial: document.getElementById('optPartial'),
@@ -65,6 +68,9 @@
     missingTitle: document.getElementById('missingTitle'),
     missingCountBadge: document.getElementById('missingCountBadge'),
     missingNumsWrap: document.getElementById('missingNumsWrap'),
+    typoReviewCard: document.getElementById('typoReviewCard'),
+    typoCountBadge: document.getElementById('typoCountBadge'),
+    typoReviewList: document.getElementById('typoReviewList'),
     questionChart: document.getElementById('questionChart'),
     classChart: document.getElementById('classChart'),
     weakestBadgeWrap: document.getElementById('weakestBadgeWrap'),
@@ -175,13 +181,14 @@
   async function refreshFromServer() {
     if (state.isDemo) {
       state.submissions = state.submissions.map(function (s) {
-        var g = ExamData.gradeSubmission(s.answers, state.config);
+        var g = ExamData.gradeSubmission(s.answers, state.config, s.blank_overrides);
+        var eff = s.override_score !== '' && s.override_score !== undefined ? Number(s.override_score) : g.score100;
         return Object.assign({}, s, {
           raw_score: g.rawScore,
           max_score: g.maxScore,
           score_100: g.score100,
-          final_score_100: s.override_score !== '' && s.override_score !== undefined ? Number(s.override_score) : g.score100,
-          level: ExamData.classifyLevel(s.override_score !== '' && s.override_score !== undefined ? Number(s.override_score) : g.score100, state.config.levels),
+          final_score_100: eff,
+          level: ExamData.classifyLevel(eff, state.config.levels),
           grading: g
         });
       });
@@ -436,6 +443,14 @@
   // =========================================================
   function renderAnswerKeyEditor() {
     var cfg = state.config;
+    if (els.answerConfiguredBadge) {
+      els.answerConfiguredBadge.textContent = cfg.answerKeyConfigured ? '정답 설정 완료' : '기본 정답 (확인 필요)';
+      els.answerConfiguredBadge.className = cfg.answerKeyConfigured ? 'badge badge-success' : 'badge badge-warning';
+    }
+    if (els.answerKeyStatusBanner) {
+      els.answerKeyStatusBanner.classList.toggle('hidden', Boolean(cfg.answerKeyConfigured));
+    }
+
     var placeOpts = ExamData.MATCHING_ITEMS.places.map(function (p) {
       return '<option value="' + p.id + '">' + p.symbol + ' ' + p.name + '</option>';
     }).join('');
@@ -464,25 +479,57 @@
               '<label>교통수단 정답</label>' +
               '<select class="form-select key-transport-select" data-qk="' + qk + '">' + trOpts + '</select>' +
             '</div>' +
+            '<div class="key-preview-strip" id="key-preview-' + qk + '"></div>' +
           '</div>'
         );
       })
       .join('');
 
+    function updateMatchingKeyPreview(qk) {
+      var pVal = els.keyMatchingGrid.querySelector('.key-place-select[data-qk="' + qk + '"]').value;
+      var tVal = els.keyMatchingGrid.querySelector('.key-transport-select[data-qk="' + qk + '"]').value;
+      var stObj = ExamData.MATCHING_ITEMS.students.find(function (x) { return 'q' + x.id === qk; });
+      var pObj = ExamData.MATCHING_ITEMS.places.find(function (x) { return x.id === pVal; });
+      var tObj = ExamData.MATCHING_ITEMS.transports.find(function (x) { return x.id === tVal; });
+      var box = document.getElementById('key-preview-' + qk);
+      if (!box || !stObj || !pObj || !tObj) return;
+      box.innerHTML =
+        '<img src="' + stObj.img + '" alt="" />' +
+        '<span>→</span>' +
+        '<img src="' + pObj.img + '" alt="' + escapeHtml(pObj.name) + '" title="' + escapeHtml(pObj.symbol + ' ' + pObj.name) + '" />' +
+        '<span>→</span>' +
+        '<img src="' + tObj.img + '" alt="' + escapeHtml(tObj.name) + '" title="' + escapeHtml(tObj.symbol + ' ' + tObj.name) + '" />';
+    }
+
     ['q1', 'q2', 'q3'].forEach(function (qk) {
-      els.keyMatchingGrid.querySelector('.key-place-select[data-qk="' + qk + '"]').value = cfg.answerKey[qk].place;
-      els.keyMatchingGrid.querySelector('.key-transport-select[data-qk="' + qk + '"]').value = cfg.answerKey[qk].transport;
+      var pSel = els.keyMatchingGrid.querySelector('.key-place-select[data-qk="' + qk + '"]');
+      var tSel = els.keyMatchingGrid.querySelector('.key-transport-select[data-qk="' + qk + '"]');
+      pSel.value = cfg.answerKey[qk].place;
+      tSel.value = cfg.answerKey[qk].transport;
+      updateMatchingKeyPreview(qk);
+      pSel.addEventListener('change', function () { updateMatchingKeyPreview(qk); });
+      tSel.addEventListener('change', function () { updateMatchingKeyPreview(qk); });
     });
 
     els.keyDialogueEditor.innerHTML = ExamData.DIALOGUE_QUESTIONS
       .map(function (dq) {
-        var blanksHtml = dq.blankLabels
-          .map(function (lbl, idx) {
+        var blankIndex = 0;
+        var inlineSentence = dq.segments
+          .map(function (seg) {
+            if (seg.type === 'text') return '<span>' + escapeHtml(seg.value) + '</span>';
+            var idx = blankIndex;
+            blankIndex += 1;
+            var val = cfg.answerKey[dq.id][idx] || '';
+            var lbl = dq.blankLabels[idx] || '';
+            var wCls = seg.width === 'lg' ? 'blank-lg' : 'blank-md';
             return (
-              '<div class="form-field" style="margin:0;">' +
-                '<label>' + escapeHtml(lbl) + '</label>' +
-                '<input type="text" class="form-input key-blank-input" data-qk="' + dq.id + '" data-bidx="' + idx + '" value="' + escapeHtml(cfg.answerKey[dq.id][idx] || '') + '" />' +
-              '</div>'
+              '<input type="text" ' +
+                'class="blank-input key-blank-inline key-blank-input ' + wCls + '" ' +
+                'data-qk="' + dq.id + '" ' +
+                'data-bidx="' + idx + '" ' +
+                'title="' + escapeHtml(lbl) + '" ' +
+                'aria-label="' + escapeHtml(lbl) + '" ' +
+                'value="' + escapeHtml(val) + '" />'
             );
           })
           .join('');
@@ -496,8 +543,9 @@
                 '<input type="number" class="form-input key-point-input" data-qk="' + dq.id + '" min="0" max="100" style="width:76px; padding:6px 10px;" value="' + cfg.points[dq.id] + '" />' +
               '</div>' +
             '</div>' +
-            '<div class="helper-text" style="margin:0 0 8px;">' + escapeHtml(dq.questionText) + '</div>' +
-            '<div class="key-blanks-grid">' + blanksHtml + '</div>' +
+            '<div class="dialogue-line-a">' + escapeHtml(dq.questionText) + '</div>' +
+            '<div class="dialogue-line-b">' + inlineSentence + '</div>' +
+            '<div class="helper-text" style="margin-top:8px;">인정 답안 여러 개는 <code>|</code>로 구분 (예: <code>Subway|the subway</code>)</div>' +
           '</div>'
         );
       })
@@ -525,7 +573,7 @@
     els.totalPointsBadge.className = sum === 100 ? 'badge badge-success' : 'badge badge-warning';
   }
 
-  function collectConfigFromForms() {
+  function collectConfigFromForms(markConfigured) {
     var classes = getCheckedClassesFromDom();
     if (!classes.length) classes = state.config.classes.slice();
 
@@ -554,6 +602,7 @@
       examOpen: els.cfgExamOpen.checked,
       showScoreToStudent: els.cfgShowScore.checked,
       duplicatePolicy: els.cfgDuplicatePolicy.value,
+      answerKeyConfigured: markConfigured ? true : Boolean(state.config.answerKeyConfigured),
       defaultGrade: Number(els.cfgDefaultGrade.value) || 6,
       classes: classes,
       maxStudentNum: Math.max(1, Math.min(35, Number(els.cfgMaxStudentNum.value) || 28)),
@@ -572,26 +621,31 @@
     });
   }
 
-  async function saveConfig(andRegrade) {
-    var nextCfg = collectConfigFromForms();
+  async function saveConfig(andRegrade, markConfigured) {
+    var nextCfg = collectConfigFromForms(markConfigured);
     state.config = nextCfg;
 
     if (state.isDemo) {
       if (andRegrade) await refreshFromServer();
       renderAll();
-      showToast(andRegrade ? '데모 설정 저장 및 전체 재채점이 완료되었습니다.' : '데모 설정을 반영했습니다.', 'success');
+      showToast(andRegrade ? '정답 설정 저장 및 전체 자동 채점을 적용했습니다.' : '데모 설정을 반영했습니다.', 'success');
       return;
     }
 
     try {
-      await ApiClient.saveConfig(state.pin, nextCfg);
-      if (andRegrade) {
-        var res = await ApiClient.regradeAll(state.pin);
-        state.submissions = res.submissions || [];
-        showToast('설정 저장 및 ' + (res.updatedCount || 0) + '명 재채점을 완료했습니다.', 'success');
-      } else {
-        showToast('설정을 저장했습니다.', 'success');
+      var res = await ApiClient.saveConfig(state.pin, nextCfg, Boolean(andRegrade));
+      if (res && res.submissions) {
+        state.submissions = res.submissions;
+      } else if (andRegrade) {
+        var rgRes = await ApiClient.regradeAll(state.pin);
+        state.submissions = rgRes.submissions || [];
       }
+      showToast(
+        andRegrade
+          ? '정답 설정을 저장하고 전체 답안을 자동 채점했습니다.'
+          : '설정을 저장했습니다.',
+        'success'
+      );
       renderAll();
     } catch (err) {
       showToast(err.message || '설정 저장에 실패했습니다.', 'error');
@@ -696,6 +750,8 @@
       els.missingCard.classList.add('hidden');
     }
 
+    renderTypoReviewPanel(filterCls);
+
     // Question accuracy bar chart
     els.questionChart.innerHTML = analytics.questionStats
       .map(function (qs) {
@@ -775,11 +831,12 @@
 
     els.resultsTableBody.innerHTML = list
       .map(function (s) {
-        var g = s.grading || ExamData.gradeSubmission(s.answers, state.config);
+        var g = ExamData.ensureSubmissionGrading(s, state.config);
         var eff = ExamData.getEffectiveScore100(s);
         var lv = ExamData.getEffectiveLevel(s, state.config);
         var lvBadge = lv === '상' ? 'badge-success' : lv === '중' ? 'badge-warning' : 'badge-danger';
         var hasOv = s.override_score !== '' && s.override_score !== null && s.override_score !== undefined;
+        var typoCount = Number(g.pendingTypoCount) || 0;
 
         function cellHtml(qk) {
           var q = g.questions[qk];
@@ -790,7 +847,9 @@
         return (
           '<tr>' +
             '<td>' + s.grade + '학년 ' + s.class_num + '반</td>' +
-            '<td><strong>' + s.student_num + '번</strong></td>' +
+            '<td><strong>' + s.student_num + '번</strong>' +
+              (typoCount > 0 ? ' <span class="badge badge-warning" style="font-size:10px;">오타 ' + typoCount + '</span>' : '') +
+            '</td>' +
             cellHtml('q1') +
             cellHtml('q2') +
             cellHtml('q3') +
@@ -814,13 +873,102 @@
     });
   }
 
+  function renderTypoReviewPanel(filterCls) {
+    var targetSubs = filterCls && filterCls !== 'all'
+      ? state.submissions.filter(function (s) { return Number(s.class_num) === Number(filterCls); })
+      : state.submissions;
+    var items = ExamData.collectTypoCandidates(targetSubs, state.config);
+
+    els.typoCountBadge.textContent = items.length + '건 대기';
+    els.typoCountBadge.className = items.length ? 'badge badge-warning' : 'badge badge-success';
+
+    if (!items.length) {
+      els.typoReviewList.innerHTML =
+        '<div class="helper-text" style="margin:0; color:var(--success); font-weight:700;">검토가 필요한 오타 의심 답안이 없습니다.</div>';
+      return;
+    }
+
+    els.typoReviewList.innerHTML =
+      '<div class="typo-review-list">' +
+      items
+        .map(function (it) {
+          return (
+            '<div class="typo-review-item">' +
+              '<div class="typo-review-info">' +
+                '<strong>' + it.grade + '학년 ' + it.classNum + '반 ' + it.studentNum + '번</strong>' +
+                '<span class="badge badge-neutral">' + escapeHtml(it.blankLabel) + '</span>' +
+                '<span>학생: <code style="color:#b91c1c; font-weight:800;">' + escapeHtml(it.studentText) + '</code></span>' +
+                '<span>정답: <code style="color:#047857; font-weight:800;">' + escapeHtml(it.closestAnswer) + '</code></span>' +
+                '<span class="typo-diff-pill">' + escapeHtml(it.reason) + '</span>' +
+              '</div>' +
+              '<div class="toolbar-group">' +
+                '<button type="button" class="btn btn-success btn-sm typo-decision-btn" data-id="' + escapeHtml(it.submissionId) + '" data-bkey="' + escapeHtml(it.blankKey) + '" data-decision="accept">정답 인정</button>' +
+                '<button type="button" class="btn btn-secondary btn-sm typo-decision-btn" data-id="' + escapeHtml(it.submissionId) + '" data-bkey="' + escapeHtml(it.blankKey) + '" data-decision="reject">오답 유지</button>' +
+              '</div>' +
+            '</div>'
+          );
+        })
+        .join('') +
+      '</div>';
+
+    els.typoReviewList.querySelectorAll('.typo-decision-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        handleBlankDecision(
+          btn.getAttribute('data-id'),
+          btn.getAttribute('data-bkey'),
+          btn.getAttribute('data-decision'),
+          false
+        );
+      });
+    });
+  }
+
+  async function handleBlankDecision(subId, blankKey, decision, reopenModal) {
+    var sub = state.submissions.find(function (s) { return String(s.submission_id) === String(subId); });
+    if (!sub) return;
+
+    if (state.isDemo) {
+      var nextBo = Object.assign({}, sub.blank_overrides || {});
+      if (decision) {
+        nextBo[blankKey] = decision;
+      } else {
+        delete nextBo[blankKey];
+      }
+      sub.blank_overrides = nextBo;
+      var newG = ExamData.gradeSubmission(sub.answers, state.config, nextBo);
+      sub.raw_score = newG.rawScore;
+      sub.max_score = newG.maxScore;
+      sub.score_100 = newG.score100;
+      sub.final_score_100 = sub.override_score !== '' && sub.override_score !== undefined ? Number(sub.override_score) : newG.score100;
+      sub.level = ExamData.classifyLevel(sub.final_score_100, state.config.levels);
+      sub.grading = newG;
+      renderResultsTab();
+      if (reopenModal) openStudentDetailModal(subId);
+      showToast(decision === 'accept' ? '오타를 정답으로 인정해 점수를 반영했습니다.' : '판정을 반영했습니다.', 'success');
+      return;
+    }
+
+    try {
+      var res = await ApiClient.saveBlankDecision(state.pin, subId, blankKey, decision);
+      var idx = state.submissions.findIndex(function (x) { return String(x.submission_id) === String(subId); });
+      if (idx !== -1 && res.submission) {
+        state.submissions[idx] = res.submission;
+      }
+      renderResultsTab();
+      if (reopenModal) openStudentDetailModal(subId);
+      showToast(decision === 'accept' ? '정답 인정 및 재채점을 저장했습니다.' : '판정을 저장했습니다.', 'success');
+    } catch (err) {
+      showToast(err.message || '판정 저장에 실패했습니다.', 'error');
+    }
+  }
+
   function openStudentDetailModal(subId) {
     var sub = state.submissions.find(function (s) { return String(s.submission_id) === String(subId); });
     if (!sub) return;
     state.selectedSubmissionId = subId;
 
     var ans = ExamData.normalizeStudentAnswers(sub.answers);
-    var g = sub.grading || ExamData.gradeSubmission(ans, state.config);
+    var g = ExamData.ensureSubmissionGrading(sub, state.config);
     var key = state.config.answerKey;
 
     els.detailModalTitle.textContent = sub.grade + '학년 ' + sub.class_num + '반 ' + sub.student_num + '번 답안 상세';
@@ -844,15 +992,40 @@
     var blankRows = '';
     ExamData.DIALOGUE_QUESTIONS.forEach(function (dq) {
       var q = g.questions[dq.id];
+      var metaArr = (q.details && q.details.blankMeta) || [];
       dq.blankLabels.forEach(function (lbl, idx) {
         var stVal = ans[dq.id][idx] || '(미입력)';
         var ok = q.details.blanks[idx];
+        var meta = metaArr[idx] || {};
+        var bKey = dq.id + ':' + idx;
+        var statusHtml = '';
+        var actionHtml = '';
+
+        if (meta.decision === 'accept') {
+          statusHtml = '<span class="status-O">O</span> <span class="badge badge-success" style="font-size:10px;">교사 인정</span>';
+          actionHtml = '<button type="button" class="btn btn-ghost btn-sm detail-blank-btn" data-bkey="' + bKey + '" data-decision="">취소</button>';
+        } else if (ok) {
+          statusHtml = '<span class="status-O">O</span>';
+          actionHtml = '<span class="helper-text" style="margin:0;">자동정답</span>';
+        } else if (meta.typo) {
+          statusHtml = '<span class="status-X">X</span> <span class="badge badge-warning" style="font-size:10px;">' + escapeHtml(meta.typo.reason) + '</span>';
+          actionHtml =
+            '<button type="button" class="btn btn-success btn-sm detail-blank-btn" data-bkey="' + bKey + '" data-decision="accept">정답 인정</button> ' +
+            '<button type="button" class="btn btn-secondary btn-sm detail-blank-btn" data-bkey="' + bKey + '" data-decision="reject">오답 유지</button>';
+        } else {
+          statusHtml = '<span class="status-X">X</span>';
+          if (ans[dq.id][idx]) {
+            actionHtml = '<button type="button" class="btn btn-secondary btn-sm detail-blank-btn" data-bkey="' + bKey + '" data-decision="accept">정답 인정</button>';
+          }
+        }
+
         blankRows +=
           '<tr>' +
             '<td>' + escapeHtml(lbl) + '</td>' +
             '<td><code>' + escapeHtml(stVal) + '</code></td>' +
             '<td><code>' + escapeHtml(key[dq.id][idx]) + '</code></td>' +
-            '<td class="' + (ok ? 'status-O' : 'status-X') + '">' + (ok ? 'O' : 'X') + '</td>' +
+            '<td>' + statusHtml + '</td>' +
+            '<td>' + actionHtml + '</td>' +
           '</tr>';
       });
     });
@@ -860,8 +1033,8 @@
     els.detailModalBody.innerHTML =
       '<div class="table-wrap" style="margin-bottom: 14px;">' +
         '<table class="data-table">' +
-          '<thead><tr><th>문항</th><th>학생 답안</th><th>정답</th><th>결과</th></tr></thead>' +
-          '<tbody>' + matchRows + blankRows + '</tbody>' +
+          '<thead><tr><th>문항</th><th>학생 답안</th><th>정답</th><th>결과</th><th>오타/판정</th></tr></thead>' +
+          '<tbody>' + matchRows.replace(/<\/tr>/g, '<td>-</td></tr>') + blankRows + '</tbody>' +
         '</table>' +
       '</div>' +
       '<div class="analytics-grid" style="margin-bottom:0;">' +
@@ -883,6 +1056,17 @@
       '</div>';
 
     els.detailModal.classList.remove('hidden');
+
+    els.detailModalBody.querySelectorAll('.detail-blank-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        handleBlankDecision(
+          subId,
+          btn.getAttribute('data-bkey'),
+          btn.getAttribute('data-decision'),
+          true
+        );
+      });
+    });
 
     document.getElementById('cancelDetailBtn').addEventListener('click', function () {
       els.detailModal.classList.add('hidden');
@@ -1041,6 +1225,9 @@
     });
     els.exitDemoBtn.addEventListener('click', logout);
     els.logoutBtn.addEventListener('click', logout);
+    if (els.goAnswerTabBtn) {
+      els.goAnswerTabBtn.addEventListener('click', function () { switchTab('answer'); });
+    }
 
     els.topRefreshBtn.addEventListener('click', function () {
       refreshFromServer().catch(function (err) { showToast(err.message, 'error'); });
@@ -1059,8 +1246,8 @@
     els.printQrBtn.addEventListener('click', function () { window.print(); });
 
     // Answer Key Tab events
-    els.saveAnswerConfigBtn.addEventListener('click', function () { saveConfig(false); });
-    els.saveAndRegradeBtn.addEventListener('click', function () { saveConfig(true); });
+    els.saveAnswerConfigBtn.addEventListener('click', function () { saveConfig(true, true); });
+    els.saveAndRegradeBtn.addEventListener('click', function () { saveConfig(true, true); });
 
     // Results Tab events
     els.filterClassSelect.addEventListener('change', renderResultsTab);

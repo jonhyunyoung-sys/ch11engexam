@@ -119,11 +119,26 @@
     getTeacherData: function (pin, overrideUrl) {
       return requestPost({ action: 'getTeacherData', pin: pin }, overrideUrl);
     },
-    saveConfig: function (pin, config, overrideUrl) {
-      return requestPost({ action: 'saveConfig', pin: pin, config: config }, overrideUrl);
+    saveConfig: function (pin, config, regradeExisting, overrideUrl) {
+      return requestPost(
+        { action: 'saveConfig', pin: pin, config: config, regradeExisting: Boolean(regradeExisting) },
+        overrideUrl
+      );
     },
     regradeAll: function (pin, overrideUrl) {
       return requestPost({ action: 'regradeAll', pin: pin }, overrideUrl);
+    },
+    saveBlankDecision: function (pin, submissionId, blankKey, decision, overrideUrl) {
+      return requestPost(
+        {
+          action: 'saveBlankDecision',
+          pin: pin,
+          submissionId: submissionId,
+          blankKey: blankKey,
+          decision: decision
+        },
+        overrideUrl
+      );
     },
     updateOverride: function (pin, submissionId, overrideScore, teacherNote, overrideUrl) {
       return requestPost(

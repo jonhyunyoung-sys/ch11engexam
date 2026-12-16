@@ -61,6 +61,11 @@
         <button type="button" id="exitDemoBtn" class="btn btn-secondary btn-sm">실제 서버 연결</button>
       </div>
 
+      <div id="answerKeyStatusBanner" class="banner banner-info hidden no-print">
+        <span><strong>사전 정답 설정 안내:</strong> 1~6번 정답을 확인하고 저장하면 이후 학생 제출과 기존 답안이 해당 정답 기준으로 자동 채점됩니다.</span>
+        <button type="button" id="goAnswerTabBtn" class="btn btn-primary btn-sm">정답 설정하기</button>
+      </div>
+
       <!-- Navigation Tabs -->
       <nav class="tab-nav no-print" aria-label="교사 메뉴">
         <button type="button" class="tab-btn is-active" data-tab="qr">1. QR 코드 배포</button>
@@ -141,7 +146,8 @@
       <!-- TAB 2: Answer Key & Grading Settings -->
       <section id="tab-answer" class="tab-panel hidden">
         <div class="banner banner-warning">
-          <span><strong>1~3번 듣기 문항 정답 확인:</strong> 1~3번은 학교에서 재생하는 듣기 음원에 맞춰 올바른 목적지(①~③)와 교통수단(ⓐ~ⓒ)을 직접 지정한 뒤 저장하세요.</span>
+          <span><strong>사전 정답 설정:</strong> 1~3번 듣기 음원 정답과 4~6번 모범 답안을 입력한 뒤 저장하면, 학생 제출 즉시 자동 채점됩니다.</span>
+          <span id="answerConfiguredBadge" class="badge badge-neutral">미저장</span>
         </div>
 
         <div class="card">
@@ -174,8 +180,8 @@
               <p class="section-desc">부분 점수 및 영어 표기 허용 규칙을 설정합니다.</p>
             </div>
             <div class="toolbar-group">
-              <button type="button" id="saveAnswerConfigBtn" class="btn btn-secondary">설정 저장</button>
-              <button type="button" id="saveAndRegradeBtn" class="btn btn-primary">저장 및 전체 재채점</button>
+              <button type="button" id="saveAnswerConfigBtn" class="btn btn-primary">정답 저장 (자동 채점 적용)</button>
+              <button type="button" id="saveAndRegradeBtn" class="btn btn-secondary">기존 답안 전체 재채점</button>
             </div>
           </div>
 
@@ -237,6 +243,18 @@
             <span id="missingCountBadge" class="badge badge-warning">0명</span>
           </div>
           <div id="missingNumsWrap" class="missing-nums-wrap"></div>
+        </div>
+
+        <!-- Typo Review Queue -->
+        <div id="typoReviewCard" class="card">
+          <div class="section-header" style="margin-bottom: 12px;">
+            <div>
+              <h3 style="margin: 0; font-size: 16px; font-weight: 800;">오타 의심 답안 확인 (교사 검토)</h3>
+              <p class="section-desc">정답과 철자 1~2글자 또는 띄어쓰기만 다른 답안을 자동으로 찾아냅니다. 정답으로 인정하면 점수가 즉시 반영됩니다.</p>
+            </div>
+            <span id="typoCountBadge" class="badge badge-neutral">0건</span>
+          </div>
+          <div id="typoReviewList"></div>
         </div>
 
         <!-- Analytics Charts -->
