@@ -58,7 +58,9 @@ function getDefaultConfig_() {
       allowPartialCredit: true,
       ignoreCase: true,
       ignoreSpaces: false,
-      stripEdgePunctuation: true
+      stripEdgePunctuation: true,
+      typoMaxDistance: 1,
+      typoCreditRatio: 1
     },
     levels: {
       high: 80,
@@ -117,6 +119,13 @@ function mergeConfig_(partial) {
     }
     if (typeof partial.gradingOptions.stripEdgePunctuation === 'boolean') {
       base.gradingOptions.stripEdgePunctuation = partial.gradingOptions.stripEdgePunctuation;
+    }
+    if (partial.gradingOptions.typoMaxDistance !== undefined) {
+      var md = Number(partial.gradingOptions.typoMaxDistance);
+      base.gradingOptions.typoMaxDistance = md === 0 || md === 2 ? md : 1;
+    }
+    if (partial.gradingOptions.typoCreditRatio !== undefined) {
+      base.gradingOptions.typoCreditRatio = Number(partial.gradingOptions.typoCreditRatio) === 0.5 ? 0.5 : 1;
     }
   }
   if (partial.levels && typeof partial.levels === 'object') {
@@ -343,6 +352,12 @@ function detectTypoCandidate_(studentVal, acceptedSpec, options) {
   return best;
 }
 
+function isTypoAutoAccepted_(typo, maxDist) {
+  if (!typo || maxDist <= 0) return false;
+  if (typo.distance === 0) return maxDist >= 1;
+  return typo.distance <= maxDist;
+}
+
 function classifyLevel_(score100, levels) {
   var lv = levels || { high: 80, mid: 60 };
   var val = Number(score100) || 0;
@@ -425,31 +440,50 @@ function gradeSubmission_(answers, config, blankOverrides) {
     var totalBlanks = keyArr.length;
     var blankResults = [];
     var blankMeta = [];
-    var correctCount = 0;
+    var earnedUnits = 0;
+    var maxDist = Number(opts.typoMaxDistance) || 0;
+    var typoRatio = Number(opts.typoCreditRatio) === 0.5 ? 0.5 : 1;
+
     for (var i = 0; i < totalBlanks; i++) {
       var bKey = qk + ':' + i;
       var decision = overrides[bKey] === 'accept' ? 'accept' : (overrides[bKey] === 'reject' ? 'reject' : '');
       var autoOk = isBlankCorrect_(stArr[i], keyArr[i], opts);
-      var ok = decision === 'accept' ? true : (decision === 'reject' ? false : autoOk);
-      var typo = !ok && decision !== 'reject' ? detectTypoCandidate_(stArr[i], keyArr[i], opts) : null;
-      if (typo) pendingTypoCount += 1;
-      if (ok) correctCount += 1;
+      var typo = !autoOk ? detectTypoCandidate_(stArr[i], keyArr[i], opts) : null;
+      var autoTypo = Boolean(!autoOk && decision === '' && isTypoAutoAccepted_(typo, maxDist));
+      var credit = 0;
+      if (decision === 'accept' || autoOk) {
+        credit = 1;
+      } else if (decision === 'reject') {
+        credit = 0;
+      } else if (autoTypo) {
+        credit = typoRatio;
+      }
+      var ok = credit > 0;
+      if (!ok && decision !== 'reject' && typo) pendingTypoCount += 1;
+      earnedUnits += credit;
       blankResults.push(ok);
       blankMeta.push({
         autoOk: autoOk,
+        autoTypo: autoTypo,
         ok: ok,
+        credit: credit,
         decision: decision,
         typo: typo
       });
     }
     var score = 0;
     var status = 'X';
-    if (correctCount === totalBlanks) {
+    var allAccepted = blankMeta.every(function (m) { return m.credit > 0; });
+    if (earnedUnits === totalBlanks) {
       score = qMax;
       status = 'O';
-    } else if (correctCount > 0 && partial) {
-      score = round1_((qMax * correctCount) / totalBlanks);
+    } else if (earnedUnits > 0 && partial) {
+      score = round1_((qMax * earnedUnits) / totalBlanks);
       status = '△';
+    } else if (!partial && allAccepted) {
+      var minCredit = Math.min.apply(null, blankMeta.map(function (m) { return m.credit; }));
+      score = round1_(qMax * minCredit);
+      status = minCredit === 1 ? 'O' : '△';
     }
     rawScore += score;
     questions[qk] = {
@@ -457,7 +491,8 @@ function gradeSubmission_(answers, config, blankOverrides) {
       maxScore: qMax,
       status: status,
       details: {
-        correctCount: correctCount,
+        correctCount: blankMeta.filter(function (m) { return m.credit > 0; }).length,
+        earnedUnits: round1_(earnedUnits),
         totalBlanks: totalBlanks,
         blanks: blankResults,
         blankMeta: blankMeta

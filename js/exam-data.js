@@ -114,7 +114,9 @@
       allowPartialCredit: true,
       ignoreCase: true,
       ignoreSpaces: false,
-      stripEdgePunctuation: true
+      stripEdgePunctuation: true,
+      typoMaxDistance: 1,
+      typoCreditRatio: 1
     },
     levels: {
       high: 80,
@@ -169,6 +171,9 @@
     if (partial.gradingOptions && typeof partial.gradingOptions === 'object') {
       Object.assign(base.gradingOptions, partial.gradingOptions);
     }
+    var md = Number(base.gradingOptions.typoMaxDistance);
+    base.gradingOptions.typoMaxDistance = md === 0 || md === 2 ? md : 1;
+    base.gradingOptions.typoCreditRatio = Number(base.gradingOptions.typoCreditRatio) === 0.5 ? 0.5 : 1;
     if (partial.levels && typeof partial.levels === 'object') {
       if (partial.levels.high !== undefined) base.levels.high = Number(partial.levels.high);
       if (partial.levels.mid !== undefined) base.levels.mid = Number(partial.levels.mid);
@@ -328,6 +333,12 @@
     return best;
   }
 
+  function isTypoAutoAccepted(typo, maxDist) {
+    if (!typo || maxDist <= 0) return false;
+    if (typo.distance === 0) return maxDist >= 1;
+    return typo.distance <= maxDist;
+  }
+
   function classifyLevel(score100, levels) {
     var lv = levels || DEFAULT_CONFIG.levels;
     var val = Number(score100) || 0;
@@ -417,20 +428,33 @@
       var totalBlanks = keyArr.length;
       var blankResults = [];
       var blankMeta = [];
-      var correctCount = 0;
+      var earnedUnits = 0;
+      var maxDist = Number(opts.typoMaxDistance) || 0;
+      var typoRatio = Number(opts.typoCreditRatio) === 0.5 ? 0.5 : 1;
 
       for (var i = 0; i < totalBlanks; i += 1) {
         var bKey = qk + ':' + i;
         var decision = overrides[bKey] === 'accept' ? 'accept' : (overrides[bKey] === 'reject' ? 'reject' : '');
         var autoOk = isBlankCorrect(stArr[i], keyArr[i], opts);
-        var ok = decision === 'accept' ? true : (decision === 'reject' ? false : autoOk);
-        var typo = !ok && decision !== 'reject' ? detectTypoCandidate(stArr[i], keyArr[i], opts) : null;
-        if (typo) pendingTypoCount += 1;
-        if (ok) correctCount += 1;
+        var typo = !autoOk ? detectTypoCandidate(stArr[i], keyArr[i], opts) : null;
+        var autoTypo = Boolean(!autoOk && decision === '' && isTypoAutoAccepted(typo, maxDist));
+        var credit = 0;
+        if (decision === 'accept' || autoOk) {
+          credit = 1;
+        } else if (decision === 'reject') {
+          credit = 0;
+        } else if (autoTypo) {
+          credit = typoRatio;
+        }
+        var ok = credit > 0;
+        if (!ok && decision !== 'reject' && typo) pendingTypoCount += 1;
+        earnedUnits += credit;
         blankResults.push(ok);
         blankMeta.push({
           autoOk: autoOk,
+          autoTypo: autoTypo,
           ok: ok,
+          credit: credit,
           decision: decision,
           typo: typo
         });
@@ -438,12 +462,17 @@
 
       var score = 0;
       var status = 'X';
-      if (correctCount === totalBlanks) {
+      var allAccepted = blankMeta.every(function (m) { return m.credit > 0; });
+      if (earnedUnits === totalBlanks) {
         score = qMax;
         status = 'O';
-      } else if (correctCount > 0 && partial) {
-        score = round1((qMax * correctCount) / totalBlanks);
+      } else if (earnedUnits > 0 && partial) {
+        score = round1((qMax * earnedUnits) / totalBlanks);
         status = '△';
+      } else if (!partial && allAccepted) {
+        var minCredit = Math.min.apply(null, blankMeta.map(function (m) { return m.credit; }));
+        score = round1(qMax * minCredit);
+        status = minCredit === 1 ? 'O' : '△';
       } else {
         score = 0;
         status = 'X';
@@ -454,7 +483,8 @@
         maxScore: qMax,
         status: status,
         details: {
-          correctCount: correctCount,
+          correctCount: blankMeta.filter(function (m) { return m.credit > 0; }).length,
+          earnedUnits: round1(earnedUnits),
           totalBlanks: totalBlanks,
           blanks: blankResults,
           blankMeta: blankMeta
@@ -546,6 +576,37 @@
               closestAnswer: meta.typo.closestAnswer,
               reason: meta.typo.reason,
               distance: meta.typo.distance
+            });
+          }
+        }
+      });
+    });
+    return items;
+  }
+
+  function collectAutoTypoAccepted(submissions, config) {
+    var cfg = mergeConfig(config);
+    var list = Array.isArray(submissions) ? submissions : [];
+    var items = [];
+    list.forEach(function (sub) {
+      var ans = normalizeStudentAnswers(sub.answers);
+      var g = ensureSubmissionGrading(sub, cfg);
+      DIALOGUE_QUESTIONS.forEach(function (dq) {
+        var qg = g.questions[dq.id];
+        if (!qg || !qg.details || !Array.isArray(qg.details.blankMeta)) return;
+        for (var i = 0; i < dq.blankLabels.length; i += 1) {
+          var meta = qg.details.blankMeta[i];
+          if (meta && meta.autoTypo && meta.typo) {
+            items.push({
+              submissionId: sub.submission_id,
+              grade: Number(sub.grade),
+              classNum: Number(sub.class_num),
+              studentNum: Number(sub.student_num),
+              blankLabel: dq.blankLabels[i],
+              studentText: ans[dq.id][i],
+              closestAnswer: meta.typo.closestAnswer,
+              reason: meta.typo.reason,
+              credit: meta.credit
             });
           }
         }
@@ -943,7 +1004,7 @@
       { class_num: 2, student_num: 8, q1: ['1', 'a'], q2: ['2', 'b'], q3: ['3', 'c'], q4: ['Bus', 'market', 'behind'], q5: ['Subway', 'get', 'off', 'school', 'in front of'], q6: ['Bus', 'hospital', 'between', 'and'] },
       // 3반 (6명)
       { class_num: 3, student_num: 1, q1: ['1', 'a'], q2: ['2', 'b'], q3: ['3', 'c'], q4: ['Bus', 'market', 'behind'], q5: ['Subway', 'get', 'off', 'school', 'in front of'], q6: ['Bus', 'hospital', 'between', 'and'] },
-      { class_num: 3, student_num: 2, q1: ['1', 'a'], q2: ['2', 'c'], q3: ['3', 'b'], q4: ['bus', 'market', 'behind'], q5: ['subway', 'get', 'off', 'school', 'in front of'], q6: ['bus', 'hospital', 'between', 'and'] },
+      { class_num: 3, student_num: 2, q1: ['1', 'a'], q2: ['2', 'c'], q3: ['3', 'b'], q4: ['bus', 'market', 'behind'], q5: ['subway', 'get', 'off', 'school', 'in front of'], q6: ['bus', 'hsptal', 'between', 'and'] },
       { class_num: 3, student_num: 4, q1: ['1', 'a'], q2: ['2', 'b'], q3: ['3', 'c'], q4: ['Bus', 'market', 'behind'], q5: ['Subway', 'get', 'off', 'school', 'in front'], q6: ['Bus', 'hospital', 'between', 'to'] },
       { class_num: 3, student_num: 5, q1: ['2', 'b'], q2: ['1', 'a'], q3: ['3', 'c'], q4: ['Bus', 'bank', 'behind'], q5: ['Subway', 'get', 'off', 'school', 'in front of'], q6: ['Bus', 'hospital', 'between', 'and'] },
       { class_num: 3, student_num: 6, q1: ['1', 'a'], q2: ['2', 'b'], q3: ['3', 'c'], q4: ['Bus', 'market', 'behind'], q5: ['Subway', 'get', 'out', 'school', 'behind'], q6: ['Subway', 'hospital', 'between', 'and'] },
@@ -992,11 +1053,13 @@
     isBlankCorrect: isBlankCorrect,
     damerauLevenshtein: damerauLevenshtein,
     detectTypoCandidate: detectTypoCandidate,
+    isTypoAutoAccepted: isTypoAutoAccepted,
     classifyLevel: classifyLevel,
     normalizeStudentAnswers: normalizeStudentAnswers,
     gradeSubmission: gradeSubmission,
     ensureSubmissionGrading: ensureSubmissionGrading,
     collectTypoCandidates: collectTypoCandidates,
+    collectAutoTypoAccepted: collectAutoTypoAccepted,
     getEffectiveScore100: getEffectiveScore100,
     getEffectiveLevel: getEffectiveLevel,
     getPlaceLabel: getPlaceLabel,

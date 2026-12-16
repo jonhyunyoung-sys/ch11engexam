@@ -13,7 +13,14 @@
     config: ExamData.mergeConfig(null),
     submissions: [],
     autoRefreshTimer: null,
-    selectedSubmissionId: null
+    selectedSubmissionId: null,
+    keyActiveStudentId: null,
+    keyDrag: null,
+    draftMatchingKey: {
+      q1: { place: '1', transport: 'a' },
+      q2: { place: '2', transport: 'b' },
+      q3: { place: '3', transport: 'c' }
+    }
   };
 
   var els = {
@@ -46,8 +53,17 @@
 
     totalPointsBadge: document.getElementById('totalPointsBadge'),
     answerConfiguredBadge: document.getElementById('answerConfiguredBadge'),
-    keyMatchingGrid: document.getElementById('keyMatchingGrid'),
+    clearKeyMatchingBtn: document.getElementById('clearKeyMatchingBtn'),
+    keyMatchActiveBadge: document.getElementById('keyMatchActiveBadge'),
+    keyMatchingBoard: document.getElementById('keyMatchingBoard'),
+    keyMatchingSvg: document.getElementById('keyMatchingSvg'),
+    keyColStudents: document.getElementById('keyColStudents'),
+    keyColPlaces: document.getElementById('keyColPlaces'),
+    keyColTransports: document.getElementById('keyColTransports'),
+    keyMatchPointsRow: document.getElementById('keyMatchPointsRow'),
     keyDialogueEditor: document.getElementById('keyDialogueEditor'),
+    optTypoMaxDistance: document.getElementById('optTypoMaxDistance'),
+    optTypoCreditRatio: document.getElementById('optTypoCreditRatio'),
     optPartial: document.getElementById('optPartial'),
     optIgnoreCase: document.getElementById('optIgnoreCase'),
     optIgnoreSpaces: document.getElementById('optIgnoreSpaces'),
@@ -69,6 +85,7 @@
     missingCountBadge: document.getElementById('missingCountBadge'),
     missingNumsWrap: document.getElementById('missingNumsWrap'),
     typoReviewCard: document.getElementById('typoReviewCard'),
+    typoAutoAcceptedBadge: document.getElementById('typoAutoAcceptedBadge'),
     typoCountBadge: document.getElementById('typoCountBadge'),
     typoReviewList: document.getElementById('typoReviewList'),
     questionChart: document.getElementById('questionChart'),
@@ -249,6 +266,9 @@
       panel.classList.toggle('hidden', panel.id !== 'tab-' + tabName);
     });
     if (tabName === 'qr') renderQrGrid();
+    if (tabName === 'answer') {
+      requestAnimationFrame(drawAnswerKeyLines);
+    }
     if (tabName === 'results') renderResultsTab();
   }
 
@@ -441,6 +461,274 @@
   // =========================================================
   // Tab 2: Answer Key & Grading Settings
   // =========================================================
+  function getKeyStudentColor(studentId) {
+    var st = ExamData.MATCHING_ITEMS.students.find(function (s) { return s.id === String(studentId); });
+    return st ? st.color : '#2563eb';
+  }
+
+  function getKeyAnchorPoint(selector) {
+    if (!els.keyMatchingBoard) return null;
+    var dot = els.keyMatchingBoard.querySelector(selector);
+    if (!dot) return null;
+    var boardRect = els.keyMatchingBoard.getBoundingClientRect();
+    var dotRect = dot.getBoundingClientRect();
+    return {
+      x: dotRect.left - boardRect.left + dotRect.width / 2,
+      y: dotRect.top - boardRect.top + dotRect.height / 2
+    };
+  }
+
+  function createKeyCurvePath(p1, p2) {
+    var dx = Math.abs(p2.x - p1.x) * 0.45;
+    return 'M ' + p1.x + ' ' + p1.y + ' C ' + (p1.x + dx) + ' ' + p1.y + ', ' + (p2.x - dx) + ' ' + p2.y + ', ' + p2.x + ' ' + p2.y;
+  }
+
+  function drawAnswerKeyLines() {
+    var svg = els.keyMatchingSvg;
+    if (!svg || !els.keyMatchingBoard) return;
+    var rect = els.keyMatchingBoard.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    svg.setAttribute('viewBox', '0 0 ' + rect.width + ' ' + rect.height);
+
+    var html = '';
+    ExamData.MATCHING_ITEMS.students.forEach(function (st, idx) {
+      var qk = 'q' + st.id;
+      var ans = state.draftMatchingKey[qk] || { place: '', transport: '' };
+      var yOffset = (idx - 1) * 5;
+
+      if (ans.place) {
+        var pStart = getKeyAnchorPoint('[data-key-anchor="student-' + st.id + '"]');
+        var pPlaceIn = getKeyAnchorPoint('[data-key-anchor="place-left-' + ans.place + '"]');
+        if (pStart && pPlaceIn) {
+          var pEnd = { x: pPlaceIn.x, y: pPlaceIn.y + yOffset };
+          html += '<path d="' + createKeyCurvePath(pStart, pEnd) + '" fill="none" stroke="' + st.color + '" stroke-width="4" stroke-linecap="round" opacity="0.92" />';
+          html += '<circle cx="' + pEnd.x + '" cy="' + pEnd.y + '" r="4.5" fill="' + st.color + '" />';
+        }
+      }
+
+      if (ans.place && ans.transport) {
+        var pPlaceOut = getKeyAnchorPoint('[data-key-anchor="place-right-' + ans.place + '"]');
+        var pTrIn = getKeyAnchorPoint('[data-key-anchor="transport-' + ans.transport + '"]');
+        if (pPlaceOut && pTrIn) {
+          var sPt = { x: pPlaceOut.x, y: pPlaceOut.y + yOffset };
+          var ePt = { x: pTrIn.x, y: pTrIn.y + yOffset };
+          html += '<path d="' + createKeyCurvePath(sPt, ePt) + '" fill="none" stroke="' + st.color + '" stroke-width="4" stroke-linecap="round" opacity="0.92" />';
+          html += '<circle cx="' + ePt.x + '" cy="' + ePt.y + '" r="4.5" fill="' + st.color + '" />';
+        }
+      }
+    });
+
+    if (state.keyDrag && state.keyDrag.currentX !== undefined) {
+      var dragColor = getKeyStudentColor(state.keyDrag.studentId);
+      html +=
+        '<path d="' +
+        createKeyCurvePath(
+          { x: state.keyDrag.startX, y: state.keyDrag.startY },
+          { x: state.keyDrag.currentX, y: state.keyDrag.currentY }
+        ) +
+        '" fill="none" stroke="' + dragColor + '" stroke-width="3.5" stroke-dasharray="6 5" stroke-linecap="round" />';
+    }
+
+    svg.innerHTML = html;
+  }
+
+  function updateAnswerKeyMatchingVisuals() {
+    if (!els.keyMatchingBoard) return;
+    if (state.keyActiveStudentId) {
+      els.keyMatchActiveBadge.textContent = state.keyActiveStudentId + '번 학생 정답 연결 중';
+      els.keyMatchActiveBadge.className = 'badge badge-primary';
+    } else {
+      els.keyMatchActiveBadge.textContent = '학생(1·2·3)을 선택해 연결하세요';
+      els.keyMatchActiveBadge.className = 'badge badge-neutral';
+    }
+
+    els.keyMatchingBoard.querySelectorAll('.match-node').forEach(function (node) {
+      node.classList.remove('is-active', 'is-connected-1', 'is-connected-2', 'is-connected-3');
+      var col = node.getAttribute('data-col');
+      var id = node.getAttribute('data-id');
+      if (col === 'student' && state.keyActiveStudentId === id) {
+        node.classList.add('is-active');
+      }
+      if (
+        col === 'student' &&
+        state.draftMatchingKey['q' + id] &&
+        (state.draftMatchingKey['q' + id].place || state.draftMatchingKey['q' + id].transport)
+      ) {
+        node.classList.add('is-connected-' + id);
+      }
+    });
+
+    ExamData.MATCHING_ITEMS.students.forEach(function (st) {
+      var qk = 'q' + st.id;
+      var val = state.draftMatchingKey[qk] || { place: '', transport: '' };
+      var sumEl = document.getElementById('key-match-summary-' + st.id);
+      if (sumEl) {
+        var pTxt = val.place ? ExamData.getPlaceLabel(val.place) : '목적지 미선택';
+        var tTxt = val.transport ? ExamData.getTransportLabel(val.transport) : '교통수단 미선택';
+        sumEl.textContent = pTxt + ' → ' + tTxt;
+        sumEl.style.color = val.place && val.transport ? 'var(--text)' : 'var(--danger)';
+      }
+    });
+
+    drawAnswerKeyLines();
+  }
+
+  function handleKeyNodeClick(col, id) {
+    if (col === 'student') {
+      state.keyActiveStudentId = state.keyActiveStudentId === id ? null : id;
+      updateAnswerKeyMatchingVisuals();
+      return;
+    }
+
+    if (col === 'place') {
+      if (!state.keyActiveStudentId) {
+        var firstEmpty = ExamData.MATCHING_ITEMS.students.find(function (s) {
+          return !state.draftMatchingKey['q' + s.id].place;
+        });
+        if (firstEmpty) {
+          state.keyActiveStudentId = firstEmpty.id;
+        } else {
+          showToast('먼저 왼쪽에서 연결할 학생 번호(1·2·3)를 선택하세요.', 'error');
+          return;
+        }
+      }
+      var pk = 'q' + state.keyActiveStudentId;
+      state.draftMatchingKey[pk].place = state.draftMatchingKey[pk].place === id ? '' : id;
+      updateAnswerKeyMatchingVisuals();
+      return;
+    }
+
+    if (col === 'transport') {
+      if (!state.keyActiveStudentId) {
+        var firstNeedTr = ExamData.MATCHING_ITEMS.students.find(function (s) {
+          return state.draftMatchingKey['q' + s.id].place && !state.draftMatchingKey['q' + s.id].transport;
+        });
+        if (firstNeedTr) {
+          state.keyActiveStudentId = firstNeedTr.id;
+        } else {
+          showToast('먼저 왼쪽에서 학생 번호(1·2·3)를 선택하세요.', 'error');
+          return;
+        }
+      }
+      var qk = 'q' + state.keyActiveStudentId;
+      state.draftMatchingKey[qk].transport = state.draftMatchingKey[qk].transport === id ? '' : id;
+      if (state.draftMatchingKey[qk].place && state.draftMatchingKey[qk].transport) {
+        var nextEmpty = ExamData.MATCHING_ITEMS.students.find(function (s) {
+          return !state.draftMatchingKey['q' + s.id].place || !state.draftMatchingKey['q' + s.id].transport;
+        });
+        state.keyActiveStudentId = nextEmpty ? nextEmpty.id : null;
+      }
+      updateAnswerKeyMatchingVisuals();
+    }
+  }
+
+  function initAnswerKeyMatchingInteractions() {
+    if (!els.keyMatchingBoard) return;
+
+    els.keyMatchingBoard.addEventListener('click', function (e) {
+      if (state.keyDrag && state.keyDrag.moved) return;
+      var node = e.target.closest('.match-node');
+      if (!node) return;
+      handleKeyNodeClick(node.getAttribute('data-col'), node.getAttribute('data-id'));
+    });
+
+    els.keyMatchingBoard.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      var node = e.target.closest('.match-node');
+      if (!node) return;
+      e.preventDefault();
+      handleKeyNodeClick(node.getAttribute('data-col'), node.getAttribute('data-id'));
+    });
+
+    els.keyMatchingBoard.addEventListener('pointerdown', function (e) {
+      var dot = e.target.closest('.anchor-dot');
+      if (!dot) return;
+      var col = dot.getAttribute('data-col');
+      var id = dot.getAttribute('data-id');
+      var studentId = null;
+      var stage = null;
+
+      if (col === 'student') {
+        studentId = id;
+        stage = 'place';
+      } else if (col === 'place' && dot.classList.contains('anchor-dot-right')) {
+        if (state.keyActiveStudentId && state.draftMatchingKey['q' + state.keyActiveStudentId].place === id) {
+          studentId = state.keyActiveStudentId;
+        } else {
+          var owner = ExamData.MATCHING_ITEMS.students.find(function (s) {
+            return state.draftMatchingKey['q' + s.id].place === id;
+          });
+          studentId = owner ? owner.id : state.keyActiveStudentId;
+        }
+        stage = 'transport';
+      }
+
+      if (!studentId) return;
+      e.preventDefault();
+      state.keyActiveStudentId = studentId;
+      var boardRect = els.keyMatchingBoard.getBoundingClientRect();
+      var dotRect = dot.getBoundingClientRect();
+      state.keyDrag = {
+        studentId: studentId,
+        stage: stage,
+        startX: dotRect.left - boardRect.left + dotRect.width / 2,
+        startY: dotRect.top - boardRect.top + dotRect.height / 2,
+        currentX: e.clientX - boardRect.left,
+        currentY: e.clientY - boardRect.top,
+        moved: false
+      };
+      if (dot.setPointerCapture) {
+        try { dot.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+      updateAnswerKeyMatchingVisuals();
+    });
+
+    window.addEventListener('pointermove', function (e) {
+      if (!state.keyDrag) return;
+      var boardRect = els.keyMatchingBoard.getBoundingClientRect();
+      state.keyDrag.currentX = e.clientX - boardRect.left;
+      state.keyDrag.currentY = e.clientY - boardRect.top;
+      state.keyDrag.moved = true;
+      drawAnswerKeyLines();
+    });
+
+    window.addEventListener('pointerup', function (e) {
+      if (!state.keyDrag) return;
+      var dragInfo = state.keyDrag;
+      state.keyDrag = null;
+      var targetEl = document.elementFromPoint(e.clientX, e.clientY);
+      var targetNode = targetEl ? targetEl.closest('#keyMatchingBoard .match-node') : null;
+      if (targetNode) {
+        var tCol = targetNode.getAttribute('data-col');
+        var tId = targetNode.getAttribute('data-id');
+        if (dragInfo.stage === 'place' && tCol === 'place') {
+          state.draftMatchingKey['q' + dragInfo.studentId].place = tId;
+        } else if (dragInfo.stage === 'transport' && tCol === 'transport') {
+          state.draftMatchingKey['q' + dragInfo.studentId].transport = tId;
+        }
+      }
+      updateAnswerKeyMatchingVisuals();
+    });
+
+    if (typeof ResizeObserver === 'function') {
+      var ro = new ResizeObserver(drawAnswerKeyLines);
+      ro.observe(els.keyMatchingBoard);
+    }
+    window.addEventListener('resize', drawAnswerKeyLines);
+
+    if (els.clearKeyMatchingBtn) {
+      els.clearKeyMatchingBtn.addEventListener('click', function () {
+        state.draftMatchingKey = {
+          q1: { place: '', transport: '' },
+          q2: { place: '', transport: '' },
+          q3: { place: '', transport: '' }
+        };
+        state.keyActiveStudentId = null;
+        updateAnswerKeyMatchingVisuals();
+      });
+    }
+  }
+
   function renderAnswerKeyEditor() {
     var cfg = state.config;
     if (els.answerConfiguredBadge) {
@@ -451,65 +739,79 @@
       els.answerKeyStatusBanner.classList.toggle('hidden', Boolean(cfg.answerKeyConfigured));
     }
 
-    var placeOpts = ExamData.MATCHING_ITEMS.places.map(function (p) {
-      return '<option value="' + p.id + '">' + p.symbol + ' ' + p.name + '</option>';
-    }).join('');
-    var trOpts = ExamData.MATCHING_ITEMS.transports.map(function (t) {
-      return '<option value="' + t.id + '">' + t.symbol + ' ' + t.name + '</option>';
-    }).join('');
+    state.draftMatchingKey = {
+      q1: { place: cfg.answerKey.q1.place, transport: cfg.answerKey.q1.transport },
+      q2: { place: cfg.answerKey.q2.place, transport: cfg.answerKey.q2.transport },
+      q3: { place: cfg.answerKey.q3.place, transport: cfg.answerKey.q3.transport }
+    };
+    state.keyActiveStudentId = null;
 
-    els.keyMatchingGrid.innerHTML = ExamData.MATCHING_ITEMS.students
+    els.keyColStudents.innerHTML = ExamData.MATCHING_ITEMS.students
       .map(function (st) {
-        var qk = 'q' + st.id;
         return (
-          '<div class="key-matching-card">' +
-            '<div class="key-thumb-row">' +
-              '<img src="' + st.img + '" alt="' + escapeHtml(st.name) + '" />' +
-              '<div>' +
-                '<strong>' + st.label + '번 학생</strong>' +
-                '<div class="helper-text" style="margin:0;">배점 (점)</div>' +
-              '</div>' +
-              '<input type="number" class="form-input key-point-input" data-qk="' + qk + '" min="0" max="100" style="width:72px; margin-left:auto;" value="' + cfg.points[qk] + '" />' +
-            '</div>' +
-            '<div class="form-field">' +
-              '<label>목적지 정답</label>' +
-              '<select class="form-select key-place-select" data-qk="' + qk + '">' + placeOpts + '</select>' +
-            '</div>' +
-            '<div class="form-field" style="margin:0;">' +
-              '<label>교통수단 정답</label>' +
-              '<select class="form-select key-transport-select" data-qk="' + qk + '">' + trOpts + '</select>' +
-            '</div>' +
-            '<div class="key-preview-strip" id="key-preview-' + qk + '"></div>' +
+          '<div class="match-node" data-col="student" data-id="' + st.id + '" id="key-node-student-' + st.id + '" tabindex="0" role="button" aria-label="' + escapeHtml(st.name) + '">' +
+            '<span class="match-num-badge">' + st.label + '</span>' +
+            '<img class="match-thumb" src="' + st.img + '" alt="' + escapeHtml(st.name) + '" />' +
+            '<span class="anchor-dot anchor-dot-right" data-key-anchor="student-' + st.id + '" data-col="student" data-id="' + st.id + '"></span>' +
           '</div>'
         );
       })
       .join('');
 
-    function updateMatchingKeyPreview(qk) {
-      var pVal = els.keyMatchingGrid.querySelector('.key-place-select[data-qk="' + qk + '"]').value;
-      var tVal = els.keyMatchingGrid.querySelector('.key-transport-select[data-qk="' + qk + '"]').value;
-      var stObj = ExamData.MATCHING_ITEMS.students.find(function (x) { return 'q' + x.id === qk; });
-      var pObj = ExamData.MATCHING_ITEMS.places.find(function (x) { return x.id === pVal; });
-      var tObj = ExamData.MATCHING_ITEMS.transports.find(function (x) { return x.id === tVal; });
-      var box = document.getElementById('key-preview-' + qk);
-      if (!box || !stObj || !pObj || !tObj) return;
-      box.innerHTML =
-        '<img src="' + stObj.img + '" alt="" />' +
-        '<span>→</span>' +
-        '<img src="' + pObj.img + '" alt="' + escapeHtml(pObj.name) + '" title="' + escapeHtml(pObj.symbol + ' ' + pObj.name) + '" />' +
-        '<span>→</span>' +
-        '<img src="' + tObj.img + '" alt="' + escapeHtml(tObj.name) + '" title="' + escapeHtml(tObj.symbol + ' ' + tObj.name) + '" />';
-    }
+    els.keyColPlaces.innerHTML = ExamData.MATCHING_ITEMS.places
+      .map(function (pl) {
+        return (
+          '<div class="match-node" data-col="place" data-id="' + pl.id + '" id="key-node-place-' + pl.id + '" tabindex="0" role="button" aria-label="목적지 ' + pl.symbol + ' ' + escapeHtml(pl.name) + '">' +
+            '<span class="anchor-dot anchor-dot-left" data-key-anchor="place-left-' + pl.id + '" data-col="place" data-id="' + pl.id + '"></span>' +
+            '<span class="match-num-badge">' + pl.symbol + '</span>' +
+            '<img class="match-thumb" src="' + pl.img + '" alt="' + escapeHtml(pl.name) + '" />' +
+            '<span class="anchor-dot anchor-dot-right" data-key-anchor="place-right-' + pl.id + '" data-col="place" data-id="' + pl.id + '"></span>' +
+          '</div>'
+        );
+      })
+      .join('');
 
-    ['q1', 'q2', 'q3'].forEach(function (qk) {
-      var pSel = els.keyMatchingGrid.querySelector('.key-place-select[data-qk="' + qk + '"]');
-      var tSel = els.keyMatchingGrid.querySelector('.key-transport-select[data-qk="' + qk + '"]');
-      pSel.value = cfg.answerKey[qk].place;
-      tSel.value = cfg.answerKey[qk].transport;
-      updateMatchingKeyPreview(qk);
-      pSel.addEventListener('change', function () { updateMatchingKeyPreview(qk); });
-      tSel.addEventListener('change', function () { updateMatchingKeyPreview(qk); });
+    els.keyColTransports.innerHTML = ExamData.MATCHING_ITEMS.transports
+      .map(function (tr) {
+        return (
+          '<div class="match-node" data-col="transport" data-id="' + tr.id + '" id="key-node-transport-' + tr.id + '" tabindex="0" role="button" aria-label="교통수단 ' + tr.symbol + ' ' + escapeHtml(tr.name) + '">' +
+            '<span class="anchor-dot anchor-dot-left" data-key-anchor="transport-' + tr.id + '" data-col="transport" data-id="' + tr.id + '"></span>' +
+            '<span class="match-num-badge">' + tr.symbol + '</span>' +
+            '<img class="match-thumb" src="' + tr.img + '" alt="' + escapeHtml(tr.name) + '" />' +
+          '</div>'
+        );
+      })
+      .join('');
+
+    [els.keyColStudents, els.keyColPlaces, els.keyColTransports].forEach(function (colEl) {
+      colEl.style.display = 'flex';
+      colEl.style.flexDirection = 'column';
+      colEl.style.gap = '16px';
     });
+
+    els.keyMatchingBoard.querySelectorAll('img').forEach(function (imgEl) {
+      imgEl.addEventListener('load', drawAnswerKeyLines);
+    });
+
+    els.keyMatchPointsRow.innerHTML = ExamData.MATCHING_ITEMS.students
+      .map(function (st) {
+        var qk = 'q' + st.id;
+        return (
+          '<div class="key-matching-card" style="border-top: 4px solid ' + st.color + ';">' +
+            '<div class="key-thumb-row" style="margin-bottom:6px;">' +
+              '<strong>' + st.label + '번 정답</strong>' +
+              '<div class="toolbar-group" style="margin-left:auto;">' +
+                '<span class="helper-text" style="margin:0;">배점</span>' +
+                '<input type="number" class="form-input key-point-input" data-qk="' + qk + '" min="0" max="100" style="width:72px; padding:6px 8px;" value="' + cfg.points[qk] + '" />' +
+              '</div>' +
+            '</div>' +
+            '<div id="key-match-summary-' + st.id + '" style="font-size:13.5px; font-weight:700;"></div>' +
+          '</div>'
+        );
+      })
+      .join('');
+
+    updateAnswerKeyMatchingVisuals();
 
     els.keyDialogueEditor.innerHTML = ExamData.DIALOGUE_QUESTIONS
       .map(function (dq) {
@@ -551,6 +853,9 @@
       })
       .join('');
 
+    els.optTypoMaxDistance.value = String(cfg.gradingOptions.typoMaxDistance !== undefined ? cfg.gradingOptions.typoMaxDistance : 1);
+    els.optTypoCreditRatio.value = String(cfg.gradingOptions.typoCreditRatio !== undefined ? cfg.gradingOptions.typoCreditRatio : 1);
+    els.optTypoCreditRatio.disabled = Number(els.optTypoMaxDistance.value) === 0;
     els.optPartial.checked = Boolean(cfg.gradingOptions.allowPartialCredit);
     els.optIgnoreCase.checked = Boolean(cfg.gradingOptions.ignoreCase);
     els.optIgnoreSpaces.checked = Boolean(cfg.gradingOptions.ignoreSpaces);
@@ -583,11 +888,18 @@
     });
 
     var answerKey = {};
-    ['q1', 'q2', 'q3'].forEach(function (qk) {
-      var pEl = els.keyMatchingGrid.querySelector('.key-place-select[data-qk="' + qk + '"]');
-      var tEl = els.keyMatchingGrid.querySelector('.key-transport-select[data-qk="' + qk + '"]');
-      answerKey[qk] = { place: pEl.value, transport: tEl.value };
+    var missingMatching = [];
+    ['q1', 'q2', 'q3'].forEach(function (qk, idx) {
+      var stKey = state.draftMatchingKey[qk] || { place: '', transport: '' };
+      if (!stKey.place || !stKey.transport) {
+        missingMatching.push((idx + 1) + '번');
+      }
+      answerKey[qk] = { place: stKey.place, transport: stKey.transport };
     });
+    if (markConfigured && missingMatching.length) {
+      showToast(missingMatching.join(', ') + ' 학생의 목적지와 교통수단 정답을 모두 연결해 주세요.', 'error');
+      return null;
+    }
 
     ExamData.DIALOGUE_QUESTIONS.forEach(function (dq) {
       var arr = [];
@@ -612,7 +924,9 @@
         allowPartialCredit: els.optPartial.checked,
         ignoreCase: els.optIgnoreCase.checked,
         ignoreSpaces: els.optIgnoreSpaces.checked,
-        stripEdgePunctuation: els.optStripPunct.checked
+        stripEdgePunctuation: els.optStripPunct.checked,
+        typoMaxDistance: Number(els.optTypoMaxDistance.value),
+        typoCreditRatio: Number(els.optTypoCreditRatio.value)
       },
       levels: {
         high: Number(els.lvlHigh.value) || 80,
@@ -623,6 +937,7 @@
 
   async function saveConfig(andRegrade, markConfigured) {
     var nextCfg = collectConfigFromForms(markConfigured);
+    if (!nextCfg) return;
     state.config = nextCfg;
 
     if (state.isDemo) {
@@ -878,6 +1193,12 @@
       ? state.submissions.filter(function (s) { return Number(s.class_num) === Number(filterCls); })
       : state.submissions;
     var items = ExamData.collectTypoCandidates(targetSubs, state.config);
+    var autoItems = ExamData.collectAutoTypoAccepted(targetSubs, state.config);
+
+    if (els.typoAutoAcceptedBadge) {
+      els.typoAutoAcceptedBadge.classList.toggle('hidden', autoItems.length === 0);
+      els.typoAutoAcceptedBadge.textContent = '오타 자동인정 ' + autoItems.length + '건 적용됨';
+    }
 
     els.typoCountBadge.textContent = items.length + '건 대기';
     els.typoCountBadge.className = items.length ? 'badge badge-warning' : 'badge badge-success';
@@ -1004,6 +1325,14 @@
         if (meta.decision === 'accept') {
           statusHtml = '<span class="status-O">O</span> <span class="badge badge-success" style="font-size:10px;">교사 인정</span>';
           actionHtml = '<button type="button" class="btn btn-ghost btn-sm detail-blank-btn" data-bkey="' + bKey + '" data-decision="">취소</button>';
+        } else if (meta.decision === 'reject') {
+          statusHtml = '<span class="status-X">X</span> <span class="badge badge-danger" style="font-size:10px;">교사 오답처리</span>';
+          actionHtml = '<button type="button" class="btn btn-ghost btn-sm detail-blank-btn" data-bkey="' + bKey + '" data-decision="">취소</button>';
+        } else if (meta.autoTypo && meta.typo) {
+          var mark = meta.credit === 1 ? '<span class="status-O">O</span>' : '<span class="status-tri">△</span>';
+          var pctLabel = meta.credit === 1 ? '100%' : '50%';
+          statusHtml = mark + ' <span class="badge badge-primary" style="font-size:10px;">오타 자동인정 (' + escapeHtml(meta.typo.reason) + ' · ' + pctLabel + ')</span>';
+          actionHtml = '<button type="button" class="btn btn-secondary btn-sm detail-blank-btn" data-bkey="' + bKey + '" data-decision="reject">오답 처리</button>';
         } else if (ok) {
           statusHtml = '<span class="status-O">O</span>';
           actionHtml = '<span class="helper-text" style="margin:0;">자동정답</span>';
@@ -1246,6 +1575,10 @@
     els.printQrBtn.addEventListener('click', function () { window.print(); });
 
     // Answer Key Tab events
+    initAnswerKeyMatchingInteractions();
+    els.optTypoMaxDistance.addEventListener('change', function () {
+      els.optTypoCreditRatio.disabled = Number(els.optTypoMaxDistance.value) === 0;
+    });
     els.saveAnswerConfigBtn.addEventListener('click', function () { saveConfig(true, true); });
     els.saveAndRegradeBtn.addEventListener('click', function () { saveConfig(true, true); });
 

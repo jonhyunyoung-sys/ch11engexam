@@ -137,7 +137,8 @@ test('damerauLevenshtein and detectTypoCandidate identify near-miss spelling and
   assert.equal(ExamData.detectTypoCandidate('hospital', 'hospital', opts), null);
 });
 
-test('gradeSubmission supports blankOverrides accept/reject and collectTypoCandidates', () => {
+test('gradeSubmission supports blankOverrides accept/reject and collectTypoCandidates when typoMaxDistance is 0', () => {
+  const strictCfg = ExamData.mergeConfig({ gradingOptions: { typoMaxDistance: 0 } });
   const answers = {
     q1: { place: '1', transport: 'a' },
     q2: { place: '2', transport: 'b' },
@@ -147,14 +148,14 @@ test('gradeSubmission supports blankOverrides accept/reject and collectTypoCandi
     q6: ['Bus', 'hosptial', 'between', 'and']
   };
 
-  const base = ExamData.gradeSubmission(answers, ExamData.DEFAULT_CONFIG, {});
+  const base = ExamData.gradeSubmission(answers, strictCfg, {});
   assert.equal(base.pendingTypoCount, 3);
   assert.equal(base.questions.q4.score, 10);
   assert.equal(base.questions.q5.score, 16);
   assert.equal(base.questions.q6.score, 15);
   assert.equal(base.score100, 86);
 
-  const accepted = ExamData.gradeSubmission(answers, ExamData.DEFAULT_CONFIG, {
+  const accepted = ExamData.gradeSubmission(answers, strictCfg, {
     'q4:1': 'accept',
     'q5:4': 'accept',
     'q6:1': 'reject'
@@ -165,10 +166,53 @@ test('gradeSubmission supports blankOverrides accept/reject and collectTypoCandi
   assert.equal(accepted.questions.q6.score, 15);
   assert.equal(accepted.score100, 95);
 
-  const demo = ExamData.createDemoSubmissions(ExamData.DEFAULT_CONFIG);
-  const candidates = ExamData.collectTypoCandidates(demo, ExamData.DEFAULT_CONFIG);
-  assert.ok(candidates.length >= 3);
+  const demo = ExamData.createDemoSubmissions(strictCfg);
+  const candidates = ExamData.collectTypoCandidates(demo, strictCfg);
+  assert.ok(candidates.length >= 4);
   assert.ok(candidates.some((c) => c.studentText === 'maket'));
   assert.ok(candidates.some((c) => c.studentText === 'hosptial'));
   assert.ok(candidates.some((c) => c.studentText === 'infront of'));
+  assert.ok(candidates.some((c) => c.studentText === 'hsptal'));
+});
+
+test('typoMaxDistance and typoCreditRatio auto-grade keyboard typos accurately', () => {
+  const answers = {
+    q1: { place: '1', transport: 'a' },
+    q2: { place: '2', transport: 'b' },
+    q3: { place: '3', transport: 'c' },
+    q4: ['Bus', 'maket', 'behind'], // dist 1
+    q5: ['Subway', 'get', 'off', 'school', 'infront of'], // dist 0 (space diff)
+    q6: ['Bus', 'hsptal', 'between', 'and'] // dist 2
+  };
+
+  // Default: typoMaxDistance=1, typoCreditRatio=1 -> q4 & q5 full, q6 dist-2 still pending
+  const d1 = ExamData.gradeSubmission(answers, ExamData.DEFAULT_CONFIG, {});
+  assert.equal(d1.questions.q4.score, 15);
+  assert.equal(d1.questions.q5.score, 20);
+  assert.equal(d1.questions.q6.score, 15);
+  assert.equal(d1.pendingTypoCount, 1);
+  assert.equal(d1.score100, 95);
+
+  // Manual teacher reject overrides auto-accepted typo
+  const rejected = ExamData.gradeSubmission(answers, ExamData.DEFAULT_CONFIG, { 'q4:1': 'reject' });
+  assert.equal(rejected.questions.q4.score, 10);
+  assert.equal(rejected.score100, 90);
+
+  // 50% credit ratio for auto-accepted typos
+  const halfCfg = ExamData.mergeConfig({
+    gradingOptions: { typoMaxDistance: 1, typoCreditRatio: 0.5 }
+  });
+  const half = ExamData.gradeSubmission(answers, halfCfg, {});
+  assert.equal(half.questions.q4.score, 12.5);
+  assert.equal(half.questions.q4.status, '△');
+  assert.equal(half.questions.q5.score, 18);
+
+  // typoMaxDistance=2 auto-accepts hsptal as well
+  const d2Cfg = ExamData.mergeConfig({
+    gradingOptions: { typoMaxDistance: 2, typoCreditRatio: 1 }
+  });
+  const d2 = ExamData.gradeSubmission(answers, d2Cfg, {});
+  assert.equal(d2.questions.q6.score, 20);
+  assert.equal(d2.pendingTypoCount, 0);
+  assert.equal(d2.score100, 100);
 });

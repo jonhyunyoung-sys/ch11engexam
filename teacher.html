@@ -154,12 +154,41 @@
           <div class="section-header">
             <div>
               <h2 class="section-title">[1~3] 듣기 연결 정답 및 배점</h2>
-              <p class="section-desc">각 학생별로 올바른 목적지와 교통수단을 선택하세요.</p>
+              <p class="section-desc">학생(1~3)을 누른 뒤 목적지(①~③)와 교통수단(ⓐ~ⓒ)을 차례로 누르거나, 동그란 점을 끌어 학생과 같은 방식으로 정답을 연결하세요.</p>
             </div>
-            <span id="totalPointsBadge" class="badge badge-primary">총점 100점</span>
+            <div class="toolbar-group">
+              <span id="totalPointsBadge" class="badge badge-primary">총점 100점</span>
+              <button type="button" id="clearKeyMatchingBtn" class="btn btn-secondary btn-sm">연결 지우기</button>
+            </div>
           </div>
 
-          <div id="keyMatchingGrid" class="key-matching-grid"></div>
+          <div class="matching-instruction">
+            <span><strong>정답 입력 방법:</strong> 왼쪽 <strong>학생(1·2·3)</strong>을 선택하거나 점을 끌어 가운데 <strong>목적지</strong>와 오른쪽 <strong>교통수단</strong>에 연결하세요. (다시 누르면 해제)</span>
+            <span id="keyMatchActiveBadge" class="badge badge-neutral">선택된 학생 없음</span>
+          </div>
+
+          <div class="matching-board-wrap">
+            <div id="keyMatchingBoard" class="matching-board">
+              <svg id="keyMatchingSvg" class="matching-svg" aria-hidden="true"></svg>
+
+              <div class="match-col" data-col="student">
+                <div class="match-col-header">학생 (1~3번)</div>
+                <div id="keyColStudents"></div>
+              </div>
+
+              <div class="match-col" data-col="place">
+                <div class="match-col-header">목적지 (①~③)</div>
+                <div id="keyColPlaces"></div>
+              </div>
+
+              <div class="match-col" data-col="transport">
+                <div class="match-col-header">교통수단 (ⓐ~ⓒ)</div>
+                <div id="keyColTransports"></div>
+              </div>
+            </div>
+          </div>
+
+          <div id="keyMatchPointsRow" class="key-matching-grid" style="margin-top: 16px;"></div>
         </div>
 
         <div class="card">
@@ -182,6 +211,24 @@
             <div class="toolbar-group">
               <button type="button" id="saveAnswerConfigBtn" class="btn btn-primary">정답 저장 (자동 채점 적용)</button>
               <button type="button" id="saveAndRegradeBtn" class="btn btn-secondary">기존 답안 전체 재채점</button>
+            </div>
+          </div>
+
+          <div class="identity-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 680px; margin-bottom: 14px;">
+            <div class="form-field" style="margin:0;">
+              <label for="optTypoMaxDistance">키보드 오타 자동 허용 (4~6번 빈칸)</label>
+              <select id="optTypoMaxDistance" class="form-select">
+                <option value="0">허용 안 함 (정확히 일치만 정답 · 오타는 교사 확인)</option>
+                <option value="1">1글자 오타·띄어쓰기 차이 자동 정답 인정 (권장)</option>
+                <option value="2">최대 2글자 오타 자동 정답 인정 (6글자 이상 단어)</option>
+              </select>
+            </div>
+            <div class="form-field" style="margin:0;">
+              <label for="optTypoCreditRatio">오타 자동 인정 시 점수 비율</label>
+              <select id="optTypoCreditRatio" class="form-select">
+                <option value="1">100% 인정 (정답과 동일 점수)</option>
+                <option value="0.5">50% 부분 점수 인정</option>
+              </select>
             </div>
           </div>
 
@@ -252,7 +299,10 @@
               <h3 style="margin: 0; font-size: 16px; font-weight: 800;">오타 의심 답안 확인 (교사 검토)</h3>
               <p class="section-desc">정답과 철자 1~2글자 또는 띄어쓰기만 다른 답안을 자동으로 찾아냅니다. 정답으로 인정하면 점수가 즉시 반영됩니다.</p>
             </div>
-            <span id="typoCountBadge" class="badge badge-neutral">0건</span>
+            <div class="toolbar-group">
+              <span id="typoAutoAcceptedBadge" class="badge badge-success hidden">오타 자동인정 0건</span>
+              <span id="typoCountBadge" class="badge badge-neutral">0건</span>
+            </div>
           </div>
           <div id="typoReviewList"></div>
         </div>
